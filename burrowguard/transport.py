@@ -48,11 +48,12 @@ class Transport:
     def _as_user(self):
         return self.user and self.user != current_user()
 
-    def call(self, op, **kw):
+    def call(self, op, timeout=45, **kw):
+        """Run op as the transport user. The timeout keeps the tripwire inside its systemd limit."""
         if not self._as_user():
             return getattr(self, "do_" + op)(**kw)
         p = subprocess.run(as_user(self.user, [SELF, "_transport", op]), input=json.dumps(kw),
-                           capture_output=True, text=True, timeout=180)
+                           capture_output=True, text=True, timeout=timeout)
         if p.returncode:
             raise Error(f"{op}: {p.stderr.strip()[-300:]}")
         return json.loads(p.stdout)
@@ -97,7 +98,7 @@ class Transport:
     def do_ids(self):
         acct, owner_group = _account_files(self.t)
         if not acct and self.t["backend"] == "wn":
-            acct = self._wn("whoami").get("account_id", "")
+            acct = _whoami(self._wn("whoami"))
         return {"account": acct, "owner_group": owner_group,
                 "colony_groups": [g.lower() for g in self.t["colony_groups"]]}
 
@@ -109,7 +110,7 @@ class Transport:
             if r.get("type") != "final_sent":
                 raise Error(f"{r.get('code')} {r.get('message')}")
             return True
-        self._wn("--account", acct, "messages", "send", "--group", group, text)
+        self._wn("--account", acct, "messages", "send", "--group", group, "--", text)
         return True
 
     def do_events(self):
@@ -160,7 +161,7 @@ class Transport:
         return r.get("group_id") or r.get("group_id_hex")
 
     # wn-agent control socket
-    def _req(self, req, timeout=60):
+    def _req(self, req, timeout=40):
         req = {"marmot_agent_control": "marmot.agent-control.v2", "id": uuid.uuid4().hex, **req}
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
             s.settimeout(timeout)
@@ -188,12 +189,12 @@ class Transport:
                        "text": m.get("text") or "", "at": m.get("recorded_at")}
 
     # wn CLI
-    def _wn(self, *args, timeout=120):
+    def _wn(self, *args, timeout=40):
         cmd = [self.t["binary"], "--json", "--home", self.t["home"], "--socket", self.t["socket"],
                "--secret-store", "file", *args]
         p = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, stdin=subprocess.DEVNULL)
         if p.returncode:
-            raise Error(f"wn {args[2:4] if len(args) > 3 else args[:1]}: {p.stderr.strip()[-300:]}")
+            raise Error(f"wn {args[2:4] if len(args) > 3 else args[:1]}: {(p.stderr or p.stdout).strip()[-300:]}")
         out = json.loads(p.stdout or "{}")
         return out.get("result", out) if isinstance(out, dict) else out
 
@@ -207,6 +208,12 @@ class Transport:
                 if ev:
                     yield ev
         raise OSError("wn subscription ended")
+
+
+def _whoami(r):
+    """The account id from `wn whoami`: one account, or nothing when there are several to choose from."""
+    accts = r.get("accounts") if isinstance(r, dict) and "accounts" in r else [r]
+    return accts[0].get("account_id", "") if len(accts) == 1 and isinstance(accts[0], dict) else ""
 
 
 def _hexes(obj):

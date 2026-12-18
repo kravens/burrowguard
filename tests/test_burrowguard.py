@@ -425,6 +425,62 @@ class TripwireTest(unittest.TestCase):
                          ["8080 (lnd) on 0.0.0.0", "8332 (bitcoind) on ::", "10009 (lnd) on 45.155.205.4"])
 
 
+class RunOnceTest(unittest.TestCase):
+    """The tripwire run end to end, with lncli, White Noise and systemd faked."""
+
+    def setUp(self):
+        fresh_state()
+        d = tempfile.mkdtemp()
+        self.c = cfg(lnd__trip_drop_1h=1000, detect__nginx_dir=d, detect__bitcoind_log=f"{d}/x",
+                     detect__lnd_log=f"{d}/y", integrity__files=[], integrity__dirs=[d],
+                     integrity__home_authorized_keys=False, contain__spend_units=["lnbits"],
+                     contain__close_ports=[], network__firewall="none")
+        self.wallet = 10_000
+        self.fake = {"listpayments": {"payments": []}, "listinvoices": {"invoices": []},
+                     "channelbalance": {"local_balance": {"sat": "0"}}, "pendingchannels": {},
+                     "getinfo": {"block_height": 100}, "listchaintxns": {"transactions": []},
+                     "listmacaroonids": {"root_key_ids": ["0"]}}
+        self.sent = []
+        for target, kw in ((tripwire, dict(lncli=lambda c, *a: self.lncli(*a))),
+                           (tripwire, dict(unit_active=lambda u: False, listeners=lambda: [],
+                                           evidence=lambda c, r: "/evidence")),
+                           (detect, dict(journal=lambda *a: [])),
+                           (tripwire.notify, dict(owner=lambda c, text, **k: self.sent.append(text) or True))):
+            for name, val in kw.items():
+                p = mock.patch.object(target, name, val)
+                p.start()
+        tr = mock.Mock()
+        tr.ids.return_value = {"account": "99" * 32, "owner_group": "0a" * 16, "colony_groups": []}
+        mock.patch.object(tripwire, "Transport", return_value=tr).start()
+        self.addCleanup(mock.patch.stopall)
+
+    def lncli(self, *a):
+        return {"walletbalance": {"total_balance": str(self.wallet)}}.get(a[0]) or self.fake[a[0]]
+
+    def test_balance_drop_trips_once(self):
+        tripwire.run_once(self.c)
+        self.assertFalse(os.path.exists(tripwire.LATCH))
+        self.wallet = 5_000
+        tripwire.run_once(self.c)
+        self.assertTrue(os.path.exists(tripwire.LATCH))
+        self.assertIn("TRIPWIRE FIRED", self.sent[0])
+        self.assertIn("dropped 5,000 sats", self.sent[0])
+        tripwire.run_once(self.c)
+        self.assertEqual(sum("TRIPWIRE FIRED" in m for m in self.sent), 1)  # latched: no second trip
+
+    def test_blind_trips_only_while_lnd_runs(self):
+        self.fake["listpayments"] = None  # lncli output unreadable
+        for _ in range(3):
+            tripwire.run_once(self.c)
+        self.assertFalse(os.path.exists(tripwire.LATCH))  # lnd inactive: maintenance, not an attack
+        with mock.patch.object(tripwire, "unit_active", lambda u: u == "lnd"):
+            fresh_state()
+            for _ in range(3):
+                tripwire.run_once(self.c)
+        self.assertTrue(os.path.exists(tripwire.LATCH))
+        self.assertIn("Tripwire blind", self.sent[-1])
+
+
 class ChatTest(unittest.TestCase):
     def test_readonly(self):
         ro = chat.readonly_argv
@@ -494,6 +550,21 @@ class ChatTest(unittest.TestCase):
             script[:] = [{"reply": "x", "commands": ["sudo reboot"]}]
             self.assertIn("Only read-only checks", o.converse("reboot"))
             self.assertIsNone(o.pending)
+
+
+class TransportTest(unittest.TestCase):
+    def test_wn_shapes(self):
+        from burrowguard import transport
+        a, b = "07" * 32, "47" * 32
+        self.assertEqual(transport._whoami({"accounts": [{"account_id": a}]}), a)
+        self.assertEqual(transport._whoami({"accounts": [{"account_id": a}, {"account_id": b}]}), "")
+        line = json.dumps({"ok": True, "result": {"trigger": "MessageReceived", "type": "message", "message": {
+            "message_id": "ff" * 32, "direction": "received", "group_id": "44" * 16, "from": b,
+            "plaintext": "status", "kind": 9, "tags": [], "recorded_at": 1}}})
+        ev = transport._wn_message(line, a)
+        self.assertEqual((ev["sender"], ev["text"], ev["self"]), (b, "status", False))
+        self.assertIsNone(transport._wn_message(line.replace("MessageReceived", "InitialMessage"), a))
+        self.assertIsNone(transport._wn_message(line.replace('"kind": 9', '"kind": 7'), a))
 
 
 class ConfigTest(unittest.TestCase):

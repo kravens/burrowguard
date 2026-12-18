@@ -15,6 +15,7 @@ import functools
 import ipaddress
 import os
 import re
+import subprocess
 import time
 from collections import defaultdict
 
@@ -77,8 +78,11 @@ def read_new(path, st, key, max_bytes=8 << 20):
 
 
 def journal(since, *args):
-    return run(["journalctl", "-q", "--no-pager", "-o", "cat", "--since", f"@{int(since)}", *args],
-               check=False, timeout=120).splitlines()
+    try:
+        return run(["journalctl", "-q", "--no-pager", "-o", "cat", "--since", f"@{int(since)}", *args],
+                   check=False, timeout=30).splitlines()
+    except subprocess.SubprocessError:
+        return []
 
 
 class Detector:

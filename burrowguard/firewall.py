@@ -57,11 +57,17 @@ def why_not(cfg, ip, peers=None):
     return None
 
 
+def _ufw_first(rule):
+    """Insert a ufw rule first; `insert 1` fails on an empty ruleset, then append."""
+    if subprocess.run(["ufw", "insert", "1", *rule], capture_output=True).returncode:
+        run(["ufw", *rule], check=False)
+
+
 def _apply(fw, ip, on):
     v6 = ":" in ip
     if fw == "ufw":
         if on:
-            run(["ufw", "insert", "1", "deny", "from", ip, "comment", "burrowguard"], check=False)
+            _ufw_first(["deny", "from", ip, "comment", "burrowguard"])
         else:
             run(["ufw", "delete", "deny", "from", ip], check=False)
     elif fw == "nft":
@@ -120,9 +126,9 @@ def ports(cfg, close):
     """Refuse (close=True) or allow again new non-loopback connections to the contain.close_ports."""
     fw, ps = backend(cfg), [int(p) for p in cfg["contain"]["close_ports"]]
     for p in ps:
+        rule = ["deny", "proto", "tcp", "to", "any", "port", str(p)]
         if fw == "ufw":
-            run(["ufw"] + ([] if close else ["delete"]) + (["insert", "1"] if close else []) +
-                ["deny", "proto", "tcp", "to", "any", "port", str(p)], check=False)
+            _ufw_first(rule) if close else run(["ufw", "delete", *rule], check=False)
         elif fw == "nft":
             if close:
                 run(["nft", "-f", "-"], input=(

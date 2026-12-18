@@ -10,6 +10,7 @@ Whistles about a service this node runs are told to the owner.
 """
 import re
 import secrets
+import subprocess
 import time
 
 from . import firewall, notify, whistle, wot
@@ -34,7 +35,11 @@ def _post(cfg, tr, groups, rec):
 def outgoing(cfg, findings, tr):
     """Whistle shareable findings. Returns lines for the owner chat."""
     c = cfg["colony"]
-    groups = tr.ids()["colony_groups"] if c["share"] != "off" else []
+    try:
+        groups = tr.ids()["colony_groups"] if c["share"] != "off" else []
+    except Exception as e:  # noqa: BLE001 - the tripwire must finish its run
+        log(f"colony unreachable: {e}")
+        return ["(colony unreachable: whistles not sent)"]
     if not groups:
         return []
     now = int(time.time())
@@ -161,7 +166,7 @@ def versions(cfg):
     for svc, cmd in cfg["versions"].items():
         try:
             txt = run(cmd, timeout=20, check=False).strip().splitlines()
-        except (OSError, RuntimeError, ValueError):
+        except (OSError, RuntimeError, ValueError, subprocess.SubprocessError):
             continue
         if txt:
             m = re.search(r"\d+\.\d+(?:\.\d+)?(?:[-.\w]*)?", txt[0])

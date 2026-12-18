@@ -36,7 +36,7 @@ def main(argv=None):
         if ids["owner_group"]:
             sys.exit(f"owner chat already set ({ids['owner_group'][:12]}…); refusing to create a second one")
         g = tr.call("group_create", name="burrowguard", members=[npub_hex(cfg["node"]["owner_npub"])],
-                    description="sentry ↔ owner")
+                    description="sentry ↔ owner", timeout=180)
         print(f"owner chat created: {g}\nput it in /etc/burrowguard/config.toml as transport.owner_group, "
               "then accept the invite in White Noise")
         return 0

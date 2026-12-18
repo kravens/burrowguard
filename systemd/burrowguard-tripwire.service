@@ -5,6 +5,6 @@ After=network-online.target
 [Service]
 Type=oneshot
 ExecStart=/usr/local/sbin/burrowguard tripwire
-TimeoutStartSec=55
+TimeoutStartSec=170
 Nice=5
 UMask=0077
