@@ -15,7 +15,7 @@ os.environ["BURROWGUARD_STATE"] = STATE
 os.environ["BURROWGUARD_CONFIG"] = os.path.join(STATE, "none.toml")
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
-from burrowguard import (chat, colony, config, detect, firewall, nostr, redact, tripwire,  # noqa: E402
+from burrowguard import (ai, chat, colony, config, detect, firewall, nostr, redact, tripwire,  # noqa: E402
                          util, whistle, wot)
 
 HERE = os.path.dirname(__file__)
@@ -608,6 +608,78 @@ class TransportTest(unittest.TestCase):
         self.assertEqual((ev["sender"], ev["text"], ev["self"]), (b, "status", False))
         self.assertIsNone(transport._wn_message(line.replace("MessageReceived", "InitialMessage"), a))
         self.assertIsNone(transport._wn_message(line.replace('"kind": 9', '"kind": 7'), a))
+
+
+class AITest(unittest.TestCase):
+    SCHEMA = {"type": "object", "additionalProperties": False, "required": ["reply", "commands"],
+              "properties": {"reply": {"type": "string"},
+                             "commands": {"type": "array", "maxItems": 2, "items": {"type": "string"}}}}
+
+    def test_check_and_parse(self):
+        ok = {"reply": "fine", "commands": ["uptime"]}
+        self.assertIsNone(ai.check(ok, self.SCHEMA))
+        self.assertIn("missing", ai.check({"reply": "x"}, self.SCHEMA))
+        self.assertIn("unexpected", ai.check(dict(ok, run="rm -rf /"), self.SCHEMA))
+        self.assertIn("more than 2", ai.check(dict(ok, commands=["a", "b", "c"]), self.SCHEMA))
+        self.assertIn("not string", ai.check(dict(ok, commands=[1]), self.SCHEMA))
+        self.assertEqual(ai.parse_json('<think>hmm {no}</think>Sure:\n```json\n{"a": 1}\n```'), {"a": 1})
+        self.assertEqual(ai.parse_json('noise {"a": {"b": 2}} trailing'), {"a": {"b": 2}})
+        with self.assertRaises(RuntimeError):
+            ai.parse_json("no json here")
+
+    def test_check_url(self):
+        ai.check_url("http://127.0.0.1:11434/v1")
+        ai.check_url("http://192.168.1.20:1234/v1")
+        ai.check_url("https://api.example.com/v1")
+        with self.assertRaises(RuntimeError):
+            ai.check_url("http://8.8.8.8/v1")
+        with self.assertRaises(RuntimeError):
+            ai.check_url("file:///etc/passwd")
+
+    def test_openai_compatible_endpoint(self):
+        import http.server
+        import threading
+        seen = []
+        answer = {"reply": "all quiet", "commands": []}
+
+        class H(http.server.BaseHTTPRequestHandler):
+            def do_POST(self):
+                body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                seen.append((self.path, self.headers.get("Authorization"), body))
+                out = json.dumps({"choices": [{"message": {"role": "assistant",
+                                                           "content": "```json\n" + json.dumps(answer) + "\n```"}}]})
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(out.encode())
+
+            def log_message(self, *a):
+                pass
+
+        srv = http.server.HTTPServer(("127.0.0.1", 0), H)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        self.addCleanup(srv.shutdown)
+        key = os.path.join(util.STATE, "ai.key")
+        with open(key, "w") as f:
+            f.write("sk-test\n")
+        c = cfg(ai__backend="openai", ai__url=f"http://127.0.0.1:{srv.server_port}/v1", ai__model="qwen3:32b",
+                ai__api_key_file=key)
+        self.assertEqual(ai.ask(c, "log line", "Review.", "system {n}", self.SCHEMA), answer)
+        path, auth, body = seen[0]
+        self.assertEqual((path, auth, body["model"]), ("/v1/chat/completions", "Bearer sk-test", "qwen3:32b"))
+        self.assertEqual(body["response_format"]["json_schema"]["schema"], self.SCHEMA)
+        self.assertNotIn("{n}", body["messages"][0]["content"])
+        answer["commands"] = ["a", "b", "c"]  # a local model ignoring the schema is refused, not trusted
+        with self.assertRaises(RuntimeError):
+            ai.ask(c, "log line", "Review.", "system", self.SCHEMA)
+
+    def test_command_backend(self):
+        c = cfg(ai__backend="command", ai__user="", ai__workdir=os.path.join(util.STATE, "aiwd"),
+                ai__command=[sys.executable, "-c", "import sys; d = sys.stdin.read(); "
+                             "print('ok' if 'JSON Schema' in d else 'no'); print('{\"reply\": \"hi\", \"commands\": []}')"])
+        self.assertEqual(ai.ask(c, "x", "t", "s", self.SCHEMA), {"reply": "hi", "commands": []})
+        with self.assertRaises(ValueError):
+            config._merge(config.load(), {"ai": {"nope": 1}})
 
 
 class ConfigTest(unittest.TestCase):

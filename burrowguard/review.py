@@ -1,4 +1,4 @@
-"""Daily review: a redacted 24 h digest of the node's logs, read by Claude without tools.
+"""Daily review: a redacted 24 h digest of the node's logs, read by the configured AI without tools.
 
 Also the daily housekeeping: service versions, the colony heartbeat, silent peer sentries.
 """

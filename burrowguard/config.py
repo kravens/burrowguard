@@ -94,12 +94,21 @@ DEFAULTS = {
     },
     "ai": {
         "enabled": True,
-        "user": "admin",                # the account where `claude` is logged in
-        "model": "opus",
+        # "claude": Claude Code CLI. "openai": any OpenAI-compatible endpoint, local (Ollama, LM Studio,
+        # llama.cpp, vLLM) or hosted. "command": any program reading the prompt on stdin, JSON on stdout.
+        "backend": "claude",
+        "user": "admin",                # runs `claude` / ai.command (where claude is logged in)
+        "model": "opus",                # model name for the backend, e.g. "qwen3:32b" on Ollama
+        "url": "",                      # openai: base URL, e.g. http://127.0.0.1:11434/v1
+        "api_key_file": "",             # openai: file holding the API key (root-only), empty for local
+        "response_format": "json_schema",  # openai: "json_schema", "json_object" or "none" (older servers)
+        "max_tokens": 4000,
+        "command": [],                  # command: argv, e.g. ["llm", "-m", "mistral-small"]
+        "timeout": 900,
         "per_day": 80,
         # Let the AI propose any shell command, run after the owner's approval code. Off: fixed verbs only.
         "approved_shell": False,
-        "workdir": "/var/lib/burrowguard-claude",
+        "workdir": "/var/lib/burrowguard-ai",
     },
 }
 
@@ -130,4 +139,11 @@ def load(path=None):
         t["socket"] = os.path.join(t["home"], "dev", "wn-agent.sock" if t["backend"] == "wn-agent" else "wnd.sock")
     if not t["binary"]:
         t["binary"] = "wn-agent" if t["backend"] == "wn-agent" else "wn"
+    a = cfg["ai"]
+    if a["backend"] not in ("claude", "openai", "command"):
+        raise ValueError("ai.backend must be claude, openai or command")
+    if a["response_format"] not in ("json_schema", "json_object", "none"):
+        raise ValueError("ai.response_format must be json_schema, json_object or none")
+    if not (isinstance(a["command"], list) and all(isinstance(x, str) for x in a["command"])):
+        raise ValueError("ai.command must be a list of strings (argv, no shell)")
     return cfg

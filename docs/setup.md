@@ -52,8 +52,22 @@ Send `help` in the owner chat.
 
 ## 4. AI (optional)
 
-Log in to Claude Code as `ai.user` (`claude`, then `/login`). The daily review and the chat call
-`claude -p` with no tools and no settings. Turn it off with `ai.enabled = false`.
+The daily review and the owner chat can use any model. Set `ai.backend` in the config:
+
+- `claude` (default): log in to Claude Code as `ai.user` (`claude`, then `/login`). It runs as
+  `claude -p` with no tools, no settings and no MCP servers.
+- `openai`: any OpenAI-compatible endpoint. On the node or the LAN: Ollama
+  (`url = "http://127.0.0.1:11434/v1"`), LM Studio (`:1234/v1`), llama.cpp `llama-server`, vLLM or
+  LocalAI, with no key. Hosted: OpenAI, OpenRouter, Groq, Mistral and others, with the key in a
+  root-only file named by `api_key_file`. Plain `http://` is refused for public addresses, and
+  redirects are not followed, so the key cannot leak to another host.
+- `command`: any program that reads the prompt on stdin and prints one JSON object, run as
+  `ai.user`. Example: `command = ["llm", "-m", "mistral-small"]`.
+
+Every answer is checked against the expected JSON schema whichever model gave it; an answer that
+does not fit is refused. A model on your own hardware keeps the redacted digest at home; a hosted
+one receives it. Turn the AI off with `ai.enabled = false`: the tripwire, detectors and colony do
+not need it.
 
 ## Upgrading
 

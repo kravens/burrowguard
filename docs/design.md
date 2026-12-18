@@ -57,7 +57,7 @@ IP at all: a forged header must not make honest sentries frame an innocent addre
 
 | Chat | Members | What goes there |
 | --- | --- | --- |
-| Owner chat | the owner and their sentry | everything: alerts with details, the daily AI review, chat with Claude, held whistles, colony news about services this node runs |
+| Owner chat | the owner and their sentry | everything: alerts with details, the daily AI review, chat with the AI, held whistles, colony news about services this node runs |
 | Colony | runners and their sentries | whistles (structured, redacted), people talking |
 
 The sentry obeys only the owner's key, only in the pinned owner group, and only while that group
@@ -116,14 +116,16 @@ than 48 hours (a relay or an attacker may be muting them).
 
 ## AI
 
-Claude Code runs headless with no tools. It reads redacted data between random untrusted markers
-and returns JSON against a schema; its words go only to the owner chat. A deterministic
+The AI is pluggable: Claude Code headless with no tools, any OpenAI-compatible endpoint (local
+models on the node or the LAN, or a hosted provider), or any command. It reads redacted data
+between random untrusted markers and returns JSON, which is checked against the schema on the node
+whichever model wrote it; its words go only to the owner chat. A deterministic
 prompt-injection detector overrides a "clean" verdict. Peer whistles are never given to the AI as
-instructions. In the owner chat Claude runs an allowlist of read-only commands itself; every argument
+instructions. In the owner chat the AI runs an allowlist of read-only commands itself; every argument
 of those is checked against a per-command allowlist, because flags such as `ss -K`, `journalctl -D`
 or `bitcoin-cli -rpcconnect` would write files, kill connections or send credentials out. Anything else
 is a fixed verb the owner sends (`block`, `unblock`, `contain`, `rearm`, `share`), unless the owner
-turns on `ai.approved_shell`: then Claude may propose commands that are shown whole (refused if long
+turns on `ai.approved_shell`: then the AI may propose commands that are shown whole (refused if long
 or containing a URL) and run only after `yes <code>`. The spend/secret refusal list is a speed bump,
 not a boundary; the approval code is the boundary.
 

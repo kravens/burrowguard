@@ -15,7 +15,7 @@ so their nodes block the same attacker before it reaches them.
    ┌──────── your node ────────┐   colony group (MLS)   ┌──── their nodes ────┐
    │ tripwire  ── contain      │ ◀──── whistles ──────▶ │ sentries            │
    │ detectors ── block IP     │   structured, redacted │ quorum-gated blocks │
-   │ review (Claude, no tools) │                        │                     │
+   │ review (any AI, no tools) │                        │                     │
    └───────────────────────────┘                        └─────────────────────┘
 ```
 
@@ -35,9 +35,11 @@ so their nodes block the same attacker before it reaches them.
   new inbound connections from a public IP, and only when sentries of two different people you
   follow agree. Never your peers, never outbound, never a command.
 - **Answers only you.** In your two-person chat with it: `status`, `blocks`, `colony`,
-  `block <ip>`, `contain`, `rearm`, or plain questions to Claude, which can run read-only checks.
-- **Reviews the day.** A redacted 24 h digest goes to Claude without tools; prompt-injection
-  attempts in your logs are flagged deterministically.
+  `block <ip>`, `contain`, `rearm`, or plain questions to the AI, which can run read-only checks.
+- **Reviews the day.** A redacted 24 h digest goes to the AI of your choice without tools: Claude,
+  a hosted provider, or a local model on the node or your LAN (Ollama, LM Studio, llama.cpp, vLLM).
+  Its answer is schema-checked on the node, and prompt-injection attempts in your logs are flagged
+  deterministically.
 
 Trust comes from Nostr: people you follow vouch for their own sentries in a NIP-51 list
 (`kind 30000`, `d=burrowguard`), and everything is signature-checked on the node.
@@ -46,7 +48,8 @@ Trust comes from Nostr: people you follow vouch for their own sentries in a NIP-
 
 Debian 12+ / Raspberry Pi OS / RaspiBlitz, Python 3.11+ (standard library only), systemd, ufw or
 nftables, a White Noise account for the sentry (MDK `wn`/`wnd`, or the MDK 0.19 agent connector),
-optionally Claude Code for the AI parts.
+optionally an AI for the review and chat: Claude Code, any OpenAI-compatible endpoint (local or
+hosted), or any command.
 
 ## Install
 

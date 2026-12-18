@@ -2,7 +2,7 @@
 
 Owner chat: obeys only the owner's key, only in the pinned owner group, only while that group has
 exactly two members (the sentry and the owner). Fixed verbs run directly; plain text goes to
-Claude, which may run read-only allowlisted commands itself and, if ai.approved_shell is on, propose
+the AI, which may run read-only allowlisted commands itself and, if ai.approved_shell is on, propose
 other commands that run only after the owner replies `yes <code>`.
 
 Colony groups: whistles go to colony.incoming. Nothing said in a colony is a command.
@@ -59,7 +59,7 @@ AGENT_SCHEMA = {"type": "object", "additionalProperties": False, "required": ["r
                 "properties": {"reply": {"type": "string"},
                                "commands": {"type": "array", "maxItems": 5, "items": {"type": "string"}}}}
 
-HELP = """burrowguard. Type to talk to Claude about the node; it runs read-only checks itself.
+HELP = """burrowguard. Type to talk to the AI about the node; it runs read-only checks itself.
 status · alerts · verdict · colony · blocks
 block <ip> [hours] · unblock <ip>
 share <id> - whistle a held alert to the colony
@@ -314,7 +314,7 @@ class Owner:
         return f"$ {cmd}\n(rc={rc})\n{agent_redact(out)[-2500:]}"
 
     def step(self, goal):
-        """Ask Claude; auto-run read-only commands and ask again (max 5 rounds)."""
+        """Ask the AI; auto-run read-only commands and ask again (max 5 rounds)."""
         a = self.cfg["ai"]
         reply = ""
         system = AGENT_PROMPT.format(desc=self.cfg["node"]["description"],
@@ -323,13 +323,13 @@ class Owner:
             today = str(dt.date.today())
             self.asked[today] = self.asked.get(today, 0) + 1
             if self.asked[today] > a["per_day"]:
-                return f"Daily Claude limit ({a['per_day']}) reached."
+                return f"Daily AI limit ({a['per_day']}) reached."
             del self.hist[:-40]
             ctx = (f"## node status\n{self.status()}\n## colony\n{self.colony()}\n## conversation so far\n"
                    + "\n\n".join(self.hist))[-60_000:]
             out = ai.ask(self.cfg, ctx, f"Owner's latest message: {goal}\nData:", system, AGENT_SCHEMA)
             reply, cmds = out["reply"].strip(), [c.strip() for c in out["commands"] if c.strip()][:5]
-            self.hist.append(f"[claude] {reply}" + "".join(f"\n[proposed] {c}" for c in cmds))
+            self.hist.append(f"[ai] {reply}" + "".join(f"\n[proposed] {c}" for c in cmds))
             if not cmds:
                 return clean_for_phone(reply, 2500)
             if all(readonly_argv(c) for c in cmds):
@@ -377,7 +377,7 @@ class Owner:
             try:
                 follow = self.step(f"(approved commands ran; outputs are in the data) {pend['goal']}")
             except Exception as e:  # noqa: BLE001
-                follow = f"Claude failed: {e}"
+                follow = f"AI failed: {e}"
             return f"Ran:\n{clean_for_phone(chr(10).join(outs), 1500)}\n---\n🤖 {follow}"
         self.pending = None  # a new message cancels an unapproved proposal
         self.hist.append(f"[owner] {text}")
@@ -386,7 +386,7 @@ class Owner:
         try:
             reply = self.step(text)
         except Exception as e:  # noqa: BLE001
-            return f"Claude failed: {e}"
+            return f"AI failed: {e}"
         hits = sorted({m.group(0).lower() for m in INJECTION.finditer("\n".join(self.hist[-6:]))})
         warn = f"\n---\nPrompt-injection phrases in command output: {', '.join(hits)[:200]}" if hits else ""
         return "🤖 " + reply + warn

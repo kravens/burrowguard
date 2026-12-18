@@ -46,5 +46,22 @@ inviters = []                      # npubs besides you that may add the sentry t
 
 [ai]
 enabled = true
-user = "admin"                     # where `claude` is logged in
-approved_shell = false             # true: Claude may propose any command, run after `yes <code>`
+approved_shell = false             # true: the AI may propose any command, run after `yes <code>`
+# Pick one backend. Logs are redacted before any of them sees them; a local model keeps even that
+# redacted digest on your own network.
+backend = "claude"                 # Claude Code CLI, logged in as ai.user
+user = "admin"
+model = "opus"
+# Local model on this machine or the LAN (Ollama, LM Studio, llama.cpp, vLLM, LocalAI):
+# backend = "openai"
+# url = "http://127.0.0.1:11434/v1"   # Ollama; LM Studio is :1234/v1. Plain http only to private addresses.
+# model = "qwen3:32b"
+# Hosted OpenAI-compatible provider (OpenAI, OpenRouter, Groq, Mistral, ...):
+# backend = "openai"
+# url = "https://openrouter.ai/api/v1"
+# model = "provider/model-name"
+# api_key_file = "/etc/burrowguard/ai.key"   # chmod 600, root
+# response_format = "json_schema"   # "json_object" or "none" for servers without schema support
+# Any other program: prompt on stdin, one JSON object on stdout, run as ai.user:
+# backend = "command"
+# command = ["llm", "-m", "mistral-small"]
