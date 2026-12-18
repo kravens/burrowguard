@@ -19,7 +19,15 @@ from .util import load, locked, log, run, save
 
 REPORT_WINDOW = 6 * 3600
 OWNER_NOTES_PER_HOUR = 10
+PEER_NOTES_PER_HOUR = 3
+MAX_PENDING = 50
 SEV = {s: i for i, s in enumerate(whistle.SEVERITIES)}
+
+
+def vouchers(w, reports, now):
+    """(sentries, people) behind the reports of one IP: within the window, vouched in the current graph."""
+    sentries = {r[1] for r in reports if r[0] > now - REPORT_WINDOW and wot.owners(w, r[1])}
+    return sentries, set().union(*(wot.owners(w, k) for k in sentries))
 
 
 def version_indicators(svc):
@@ -67,7 +75,7 @@ def outgoing(cfg, findings, tr):
                 lines.append(f"Whistle to the colony? `share {pid}` sends: {f['rule']} · {f['service']}"
                              + (f" · {rec['ip']}" if "ip" in rec else "")
                              + "".join(f" · {i}" for i in rec.get("ind", [])))
-        st["sent"], st["pending"] = sent, pending
+        st["sent"], st["pending"] = sent, dict(list(pending.items())[-MAX_PENDING:])
     for rec in to_send:
         if _post(cfg, tr, groups, rec):
             lines.append(f"Whistled to the colony: {rec['r']}" + (f" {rec['ip']}" if "ip" in rec else ""))
@@ -77,14 +85,18 @@ def outgoing(cfg, findings, tr):
 def share(cfg, pid, tr):
     """Owner approved a pending whistle."""
     with locked("colony.json", {}) as st:
-        item = st.get("pending", {}).pop(pid, None)
+        item = st.get("pending", {}).get(pid)
     if not item:
         return "No pending whistle with that id (they expire after 24 h)."
     rec = dict(item["rec"], t=int(time.time()), id=secrets.token_hex(8))
     if whistle.validate(rec) is None:
         return "That whistle no longer validates; not sent."
     n = _post(cfg, tr, tr.ids()["colony_groups"], rec)
-    return f"Whistled to {n} colony group(s)." if n else "Sending failed; see the outbox."
+    if not n:
+        return f"Sending failed; `share {pid}` again later (journal: burrowguard-chat)."
+    with locked("colony.json", {}) as st:
+        st.get("pending", {}).pop(pid, None)
+    return f"Whistled to {n} colony group(s)."
 
 
 def heartbeat(cfg, tr):
@@ -112,7 +124,6 @@ def incoming(cfg, ev, ids, tr, now=None):
             return f"rate-limited whistle from {ev['sender'][:12]}"
         peer["hour"].append(now)
         peer["last"] = now
-        peer["owners"] = sorted(who)  # cleared on revocation, so silent_peers forgets it
         if not who:
             return f"ignored whistle from unvouched {ev['sender'][:12]}: {rec['r']}"
         if rec["r"] == "heartbeat":
@@ -122,8 +133,7 @@ def incoming(cfg, ev, ids, tr, now=None):
             reps = st.setdefault("reports", {})
             reps[ip] = [r for r in reps.get(ip, []) if r[0] > now - REPORT_WINDOW] + [[now, ev["sender"]]]
             # Owners from the current graph: a revoked sentry's earlier reports stop counting.
-            sentries = {r[1] for r in reps[ip] if wot.owners(w, r[1])}
-            people = set().union(*(wot.owners(w, k) for k in sentries))
+            sentries, people = vouchers(w, reps[ip], now)
             recent = {k: v for k, v in st.get("blocked", {}).items() if v > now - c["block_ttl"]}
             # Quorum is people, and the reports must come from at least two nodes: one sentry that
             # two people vouch for is still one witness.
@@ -135,9 +145,9 @@ def incoming(cfg, ev, ids, tr, now=None):
         mine = set(load("versions.json", {})) | {"sshd", "nginx", "system"}
         if rec["svc"] in mine and SEV[rec["s"]] >= SEV["high"]:
             notes = [t for t in st.get("owner_notes", []) if t > now - 3600]
-            if len(notes) < OWNER_NOTES_PER_HOUR:
-                st["owner_notes"] = notes + [now]
-                note = rec
+            mine_notes = [t for t in peer.get("notes", []) if t > now - 3600]
+            if len(notes) < OWNER_NOTES_PER_HOUR and len(mine_notes) < PEER_NOTES_PER_HOUR:
+                peer["notes"], st["owner_notes"], note = mine_notes + [now], notes + [now], rec
     if blocked:
         ok, why = firewall.block(cfg, blocked[0], c["block_ttl"], f"colony quorum {blocked[1]}", "colony")
         if not ok:
@@ -165,8 +175,9 @@ def incoming(cfg, ev, ids, tr, now=None):
 def silent_peers(now=None):
     """Vouched sentries not heard from for over 48 h (they whistle a heartbeat daily)."""
     now = now or time.time()
+    w = wot.get()
     peers = load("colony.json", {}).get("peers", {})
-    return sorted(k for k, p in peers.items() if p.get("owners") and now - p.get("last", 0) > 48 * 3600)
+    return sorted(k for k, p in peers.items() if wot.owners(w, k) and now - p.get("last", 0) > 48 * 3600)
 
 
 def versions(cfg):

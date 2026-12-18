@@ -136,11 +136,16 @@ class Transport:
         have = self._req({"type": "allowlist_list", "account_id_hex": acct})
         cur = {w.lower() for w in _hexes(have)} - {acct}  # the reply also names our own account
         want = {w.lower() for w in want}
-        for w in sorted(want - cur):
+        added, removed = sorted(want - cur), sorted(cur - want)
+        for w in added:
             self._req({"type": "allowlist_add", "account_id_hex": acct, "welcomer_account_id_hex": w})
-        for w in sorted(cur - want):
+        for w in removed:
             self._req({"type": "allowlist_remove", "account_id_hex": acct, "welcomer_account_id_hex": w})
-        return {"added": len(want - cur), "removed": len(cur - want)}
+        after = self._req({"type": "allowlist_list", "account_id_hex": acct})
+        cur = {w.lower() for w in _hexes(after)} - {acct}
+        if cur != want:
+            raise Error("invite allowlist not applied")
+        return {"added": len(added), "removed": len(removed)}
 
     def do_direct(self, group):
         """True if the group has exactly two members (the sentry and one person)."""

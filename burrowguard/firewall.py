@@ -6,6 +6,9 @@ blocked Lightning peer, relay or Tor guard can still be reached from here and no
 A block is also refused for private/reserved addresses, never_block ranges and any address this
 node has an established TCP connection with right now.
 
+On a trip, contain.close_ports blocks non-loopback traffic to the RPC ports: nft drops all outside
+traffic to those ports, while ufw refuses new connections only.
+
 Blocks are recorded in blocks.json and expired by the tripwire run. ufw (RaspiBlitz) or an own
 nftables table.
 """
@@ -18,6 +21,7 @@ from .util import locked, log, run
 from .whistle import global_ip
 
 NFT_TABLE = "burrowguard"
+MAX_BLOCKS = 500
 
 
 def backend(cfg):
@@ -57,37 +61,48 @@ def why_not(cfg, ip, peers=None):
     return None
 
 
+def _ok(cmd, input=None):
+    try:
+        return subprocess.run(cmd, capture_output=True, text=True, input=input, timeout=60).returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
 def _ufw_first(rule):
     """Put a ufw rule ahead of the allows. `prepend` (ufw 0.36+) also works for IPv6, where `insert 1`
     is refused once IPv4 rules exist; `insert 1` fails on an empty ruleset, where appending is first."""
-    for cmd in (["ufw", "prepend", *rule], ["ufw", "insert", "1", *rule]):
-        if not subprocess.run(cmd, capture_output=True).returncode:
-            return
-    run(["ufw", *rule], check=False)
+    for cmd in (["ufw", "prepend", *rule], ["ufw", "insert", "1", *rule], ["ufw", *rule]):
+        if _ok(cmd):
+            return True
+    return False
 
 
-def _apply(fw, ip, on):
-    v6 = ":" in ip
-    if fw == "ufw":
-        if on:
-            _ufw_first(["deny", "from", ip, "comment", "burrowguard"])
-        else:
-            run(["ufw", "delete", "deny", "from", ip], check=False)
-    elif fw == "nft":
-        if on and subprocess.run(["nft", "list", "table", "inet", NFT_TABLE], capture_output=True).returncode:
-            run(["nft", "-f", "-"], input=(
-                f"table inet {NFT_TABLE} {{\n"
-                f" set b4 {{ type ipv4_addr; flags timeout; }}\n set b6 {{ type ipv6_addr; flags timeout; }}\n"
-                f" chain in {{ type filter hook input priority -5; ct state new ip saddr @b4 drop;"
-                f" ct state new ip6 saddr @b6 drop; }}\n}}\n"),
-                check=False)
-        el = f"{{ {ip} }}"
-        run(["nft", "add" if on else "delete", "element", "inet", NFT_TABLE, "b6" if v6 else "b4", el],
-            check=False)
+def _nft_sync(blocks):
+    """Make the kernel table hold exactly the nft blocks in blocks.json. One transaction, safe to
+    repeat: it also restores the table after a reboot or a ruleset flush."""
+    ips = [ip for ip, b in blocks.items() if b["fw"] == "nft"]
+    sets = "".join(
+        f" set {name} {{ type {typ};" + (f" elements = {{ {', '.join(el)} }};" if el else "") + " }\n"
+        for name, typ, el in (("b4", "ipv4_addr", [i for i in ips if ":" not in i]),
+                              ("b6", "ipv6_addr", [i for i in ips if ":" in i])))
+    return _ok(["nft", "-f", "-"], input=(
+        f"table inet {NFT_TABLE}\ndelete table inet {NFT_TABLE}\ntable inet {NFT_TABLE} {{\n{sets}"
+        " chain in { type filter hook input priority -5; ct state new ip saddr @b4 drop;"
+        " ct state new ip6 saddr @b6 drop; }\n}\n"))
+
+
+def _apply(fw, ip, on, blocks):
+    """Make the firewall match blocks.json (already updated) for ip. ufw changes one rule; nft rewrites
+    the whole table, which is the same command for a block, an unblock and an expiry."""
+    if fw == "nft":
+        return _nft_sync(blocks)
+    if on:
+        return _ufw_first(["deny", "from", ip, "comment", "burrowguard"])
+    return _ok(["ufw", "delete", "deny", "from", ip])
 
 
 def block(cfg, ip, ttl, reason, source):
-    """Block ip for ttl seconds. Returns (True, '') or (False, why)."""
+    """Block ip for ttl seconds (capped). Returns (ok, why_not)."""
     ttl = max(60, min(int(ttl), cfg["colony"]["max_block_ttl"]))
     why = why_not(cfg, ip)
     if why:
@@ -98,10 +113,14 @@ def block(cfg, ip, ttl, reason, source):
         return False, "no firewall"
     with locked("blocks.json", {}) as blocks:
         new = ip not in blocks
+        if new and len(blocks) >= MAX_BLOCKS:
+            return False, "block table full"
         blocks[ip] = {"until": int(time.time()) + ttl, "reason": reason[:120], "source": source[:80],
                       "fw": fw}
+        if new and not _apply(fw, ip, True, blocks):
+            del blocks[ip]
+            return False, "firewall command failed"
     if new:
-        _apply(fw, ip, True)
         log(f"blocked {ip} for {ttl}s: {reason[:120]}")
     return True, ""
 
@@ -110,36 +129,52 @@ def unblock(ip):
     ip = global_ip(ip) or ip  # blocks are stored normalized (::ffff:a.b.c.d is a.b.c.d)
     with locked("blocks.json", {}) as blocks:
         b = blocks.pop(ip, None)
-    if b:
-        _apply(b["fw"], ip, False)
-    return bool(b)
+        if b and not _apply(b["fw"], ip, False, blocks):
+            blocks[ip] = b
+            return False
+        return bool(b)
 
 
 def expire(now=None):
+    """Remove the blocks that ran out; a block whose firewall command failed stays for the next run."""
     now = now or time.time()
     with locked("blocks.json", {}) as blocks:
         gone = {ip: b for ip, b in blocks.items() if b["until"] <= now}
         for ip in gone:
             del blocks[ip]
-    for ip, b in gone.items():
-        _apply(b["fw"], ip, False)
-    return sorted(gone)
+        kept = {ip: b for ip, b in gone.items() if b["fw"] == "ufw" and not _apply("ufw", ip, False, blocks)}
+        if any(b["fw"] == "nft" for b in gone.values()) and not _nft_sync(blocks):
+            kept |= {ip: b for ip, b in gone.items() if b["fw"] == "nft"}
+        blocks.update(kept)
+    return sorted(set(gone) - set(kept))
+
+
+def restore(cfg):
+    """nft tables live in memory: load the blocks again after a reboot or a ruleset flush.
+    ufw rules persist, so ufw needs nothing."""
+    if backend(cfg) == "nft":
+        with locked("blocks.json", {}) as blocks:
+            _nft_sync(blocks)
 
 
 def ports(cfg, close):
-    """Refuse (close=True) or allow again new non-loopback connections to the contain.close_ports."""
+    """Close (close=True) or reopen contain.close_ports to non-loopback traffic.
+    nft drops all outside traffic to these ports; ufw refuses new connections only."""
     fw, ps = backend(cfg), [int(p) for p in cfg["contain"]["close_ports"]]
-    for p in ps:
-        rule = ["deny", "proto", "tcp", "to", "any", "port", str(p)]
-        if fw == "ufw":
-            _ufw_first(rule) if close else run(["ufw", "delete", *rule], check=False)
-        elif fw == "nft":
-            if close:
-                run(["nft", "-f", "-"], input=(
-                    f"table inet {NFT_TABLE}_trip {{\n chain in {{ type filter hook input priority -6;"
-                    f" iif lo accept; ct state new tcp dport {{ {', '.join(map(str, ps))} }} drop; }}\n}}\n"),
-                    check=False)
-            else:
-                run(["nft", "delete", "table", "inet", f"{NFT_TABLE}_trip"], check=False)
-            break
-    return fw, ps
+    done = []
+    if fw == "ufw":
+        for p in ps:
+            rule = ["deny", "proto", "tcp", "to", "any", "port", str(p)]
+            if (_ufw_first(rule) if close else _ok(["ufw", "delete", *rule])):
+                done.append(p)
+    elif fw == "nft" and ps:
+        if close:
+            script = (
+                f"table inet {NFT_TABLE}_trip\ndelete table inet {NFT_TABLE}_trip\n"
+                f"table inet {NFT_TABLE}_trip {{\n chain in {{ type filter hook input priority -6;"
+                f" iif lo accept; tcp dport {{ {', '.join(map(str, ps))} }} drop; }}\n}}\n")
+            if _ok(["nft", "-f", "-"], input=script):
+                done = ps
+        elif _ok(["nft", "delete", "table", "inet", f"{NFT_TABLE}_trip"]):
+            done = ps
+    return fw, done

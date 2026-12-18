@@ -1,9 +1,11 @@
 """burrowguard: a sentry for Bitcoin and Lightning nodes that whistles to its colony over White Noise.
 
-  burrowguard tripwire        every minute (root): money checks, integrity, log signatures, colony out
-  burrowguard chat            long-running (root): owner chat and colony listener
-  burrowguard review          daily (root): AI log review, versions, colony heartbeat
-  burrowguard wot             hourly (root): refresh the web of trust, set the invite allowlist
+Every command runs as root and reads /etc/burrowguard/config.toml (or BURROWGUARD_CONFIG).
+
+  burrowguard tripwire        every minute: money checks, integrity, log signatures, colony out
+  burrowguard chat            long-running: owner chat and colony listener
+  burrowguard review          daily: AI log review, versions, colony heartbeat
+  burrowguard wot             hourly: refresh the web of trust, set the invite allowlist
   burrowguard rearm           clear a trip (acks payments so far, starts spend apps, reopens ports)
   burrowguard status          print the owner-chat status
   burrowguard digest          print the redacted digest the review would send
@@ -24,6 +26,11 @@ def main(argv=None):
     if cmd == "_transport":  # runs as the transport user
         from . import transport
         return transport.main(argv[1])
+    if cmd in ("", "help", "--help"):
+        print(__doc__)
+        return 0
+    if os.getuid() != 0:
+        sys.exit("run as root")
     cfg = config.load()
     if cmd == "notify":
         from . import notify
@@ -40,8 +47,6 @@ def main(argv=None):
         print(f"owner chat created: {g}\nput it in /etc/burrowguard/config.toml as transport.owner_group, "
               "then accept the invite in White Noise")
         return 0
-    if os.getuid() != 0 and cmd not in ("digest", ""):
-        sys.exit("run as root")
     if cmd == "tripwire":
         from . import tripwire
         tripwire.run_once(cfg)
@@ -76,5 +81,5 @@ def main(argv=None):
             share="auto", block=False, detail="test")], Transport(cfg))) or "no colony groups")
     else:
         print(__doc__)
-        return 0 if cmd in ("", "help", "--help") else 2
+        return 2
     return 0

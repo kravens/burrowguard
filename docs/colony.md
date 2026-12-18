@@ -27,9 +27,11 @@ vouch list. You do not need to follow anyone's sentry.
 ## 3. Make or join the group
 
 In White Noise, create a group (or be added to one) with the runners you trust, and add your
-sentry's npub. Your sentry accepts invites only from you and from `colony.inviters`, so if a friend
-runs the group, either make yourself admin to add your sentry, or put their npub in
-`colony.inviters` and run `sudo burrowguard wot` once.
+sentry's npub. With the `wn-agent` backend, your sentry accepts invites only from you and from
+`colony.inviters`, so if a friend runs the group, either make yourself admin to add your sentry, or
+put their npub in `colony.inviters` and run `sudo burrowguard wot` once. On the `wn` backend there
+is no invite allowlist, so anyone can add the sentry to a group, and a group is only a colony after
+you run `join` or list it in `transport.colony_groups`.
 
 Then, in the owner chat with your sentry:
 

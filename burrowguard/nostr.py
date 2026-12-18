@@ -147,42 +147,56 @@ def event_valid(ev):
 # ---------------------------------------------------------------- relay query (RFC 6455 client)
 class _WS:
     def __init__(self, url, timeout):
+        self.deadline = time.monotonic() + timeout
         u = urllib.parse.urlsplit(url)
         if u.scheme not in ("ws", "wss"):
             raise ValueError("relay url must be ws:// or wss://")
         port = u.port or (443 if u.scheme == "wss" else 80)
         s = socket.create_connection((u.hostname, port), timeout=timeout)
-        if u.scheme == "wss":
-            s = ssl.create_default_context().wrap_socket(s, server_hostname=u.hostname)
-        key = base64.b64encode(os.urandom(16)).decode()
-        s.sendall((f"GET {u.path or '/'} HTTP/1.1\r\nHost: {u.hostname}\r\nUpgrade: websocket\r\n"
-                   f"Connection: Upgrade\r\nSec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\n\r\n").encode())
-        self.s, self.buf, self.deadline = s, b"", None
-        head = self._until(b"\r\n\r\n")
-        want = base64.b64encode(hashlib.sha1((key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").encode()).digest())
-        if b" 101 " not in head.split(b"\r\n", 1)[0] or want not in head:
-            raise OSError("websocket handshake refused")
-
-    def _read(self, n):
-        while len(self.buf) < n:
-            if self.deadline is not None:
+        try:
+            if u.scheme == "wss":
                 left = self.deadline - time.monotonic()
                 if left <= 0:
                     raise socket.timeout("relay too slow")
-                self.s.settimeout(left)
-            chunk = self.s.recv(65536)
-            if not chunk:
-                raise OSError("relay closed")
-            self.buf += chunk
+                s.settimeout(left)
+                s = ssl.create_default_context().wrap_socket(s, server_hostname=u.hostname)
+            key = base64.b64encode(os.urandom(16)).decode()
+            left = self.deadline - time.monotonic()
+            if left <= 0:
+                raise socket.timeout("relay too slow")
+            s.settimeout(left)
+            s.sendall((f"GET {u.path or '/'} HTTP/1.1\r\nHost: {u.hostname}\r\nUpgrade: websocket\r\n"
+                       f"Connection: Upgrade\r\nSec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\n\r\n").encode())
+            self.s, self.buf = s, b""
+            head = self._until(b"\r\n\r\n")
+            want = base64.b64encode(hashlib.sha1((key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").encode()).digest())
+            if b" 101 " not in head.split(b"\r\n", 1)[0] or want not in head:
+                raise OSError("websocket handshake refused")
+        except BaseException:
+            s.close()
+            raise
+
+    def _fill(self):
+        left = self.deadline - time.monotonic()
+        if left <= 0:
+            raise socket.timeout("relay too slow")
+        self.s.settimeout(left)
+        chunk = self.s.recv(65536)
+        if not chunk:
+            raise OSError("relay closed")
+        self.buf += chunk
+
+    def _read(self, n):
+        while len(self.buf) < n:
+            self._fill()
         out, self.buf = self.buf[:n], self.buf[n:]
         return out
 
     def _until(self, mark):
         while mark not in self.buf:
-            chunk = self.s.recv(65536)
-            if not chunk or len(self.buf) > 65536:
+            self._fill()
+            if len(self.buf) > 65536:
                 raise OSError("bad handshake")
-            self.buf += chunk
         head, self.buf = self.buf.split(mark, 1)
         return head
 
@@ -236,17 +250,13 @@ def query(relays, filt, timeout=15, limit_events=5000, stats=None):
     best = {}
     want_d = filt.get("#d")
     for url in relays:
-        deadline = time.monotonic() + timeout
+        ws = None
         try:
             ws = _WS(url, timeout)
-        except (OSError, ValueError, ssl.SSLError):
-            continue
-        try:
             sub = os.urandom(6).hex()
-            ws.deadline = deadline  # a relay dribbling pings or fragments cannot hold us past it
             ws.send(json.dumps(["REQ", sub, filt]))
             n = 0
-            while time.monotonic() < deadline and n < limit_events:
+            while time.monotonic() < ws.deadline and n < limit_events:
                 try:
                     msg = json.loads(ws.recv())
                 except ValueError:
@@ -266,11 +276,11 @@ def query(relays, filt, timeout=15, limit_events=5000, stats=None):
                     continue
                 if "authors" in filt and ev.get("pubkey") not in filt["authors"]:
                     continue
-                if type(ev.get("created_at")) is not int:
+                if type(ev.get("created_at")) is not int or not isinstance(ev.get("tags"), list):
                     continue
                 # A relay that ignores #d must not let another list of the same kind shadow this one.
                 if want_d and not any(isinstance(t, list) and t[:1] == ["d"] and t[1:2] == want_d[:1]
-                                      for t in ev.get("tags", [])):
+                                      for t in ev["tags"]):
                     continue
                 k = (ev.get("pubkey"), ev.get("kind"))
                 if k in best and best[k]["created_at"] >= ev["created_at"]:
@@ -278,10 +288,11 @@ def query(relays, filt, timeout=15, limit_events=5000, stats=None):
                 if event_valid(ev):
                     best[k] = ev
             ws.send(json.dumps(["CLOSE", sub]))
-        except (OSError, ssl.SSLError, socket.timeout):
+        except Exception:  # noqa: BLE001 - whatever a relay sends, ask the next one
             pass
         finally:
-            ws.close()
+            if ws:
+                ws.close()
     return list(best.values())
 
 

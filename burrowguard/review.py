@@ -10,7 +10,7 @@ from collections import Counter
 from . import ai, colony, notify
 from .redact import INJECTION, clean_for_phone, dedupe, redact
 from .transport import Transport
-from .tripwire import LATCH, listeners, lncli
+from .tripwire import latch_state, listeners, lncli
 from .util import STATE, load, log, run, save, tail_lines
 
 DIGEST_MAX = 180_000
@@ -81,7 +81,7 @@ def digest(cfg):
         j("_COMM=su", "_COMM=useradd", "_COMM=usermod", "_COMM=passwd", "_COMM=groupadd", "_COMM=chpasswd"), 30)
     f2b = since_24h(read_tail("/var/log/fail2ban.log", 20000), re.compile(r"^(\S+ \S+),"), "%Y-%m-%d %H:%M:%S")
     sec += ["## fail2ban (24h)"] + dedupe([l for l in f2b if re.search(r"Ban|Unban|ERROR", l)], 40)
-    ufw = [re.sub(r".*?(SRC=\S+).*?(PROTO=\S+).*?(DPT=\S+).*", r"\1 \2 \3", l) for l in j("-k", "-g", "UFW BLOCK")]
+    ufw = [" ".join(re.findall(r"\b(?:SRC|PROTO|DPT)=\S+", l)) for l in j("-k", "-g", "UFW BLOCK")]
     ports = Counter(re.sub(r"SRC=\S+ ", "", u) for u in ufw)
     srcs = Counter(u.split()[0] for u in ufw if u.split())
     sec += [f"## ufw blocks (24h): {len(ufw)} total", "by port:"] + [f"  {v}x {k}" for k, v in ports.most_common(15)]
@@ -90,7 +90,7 @@ def digest(cfg):
     for name in sorted(os.listdir(nd)) if os.path.isdir(nd) else []:
         if re.fullmatch(r"[\w.-]*access[\w.-]*\.log", name):
             sec += nginx_section(os.path.join(nd, name))
-        elif re.fullmatch(r"[\w-]*error[\w-]*\.log", name):
+        elif re.fullmatch(r"[\w.-]*error[\w.-]*\.log", name):
             lines = list(since_24h(read_tail(os.path.join(nd, name), 20000),
                                    re.compile(r"^(\S+ \S+)"), "%Y/%m/%d %H:%M:%S"))
             if lines:
@@ -181,7 +181,7 @@ def review(cfg):
     if silent:
         tail.append(f"Silent colony sentries (>48 h): {len(silent)}. A relay or an attacker may be muting them.")
     st = load("state.json", {})
-    tail.append(f"Tripwire: {'TRIPPED' if os.path.exists(LATCH) else 'armed'}, net outflow {st.get('last_net')}, "
+    tail.append(f"Tripwire: {latch_state()[0]}, net outflow {st.get('last_net')}, "
                 f"balance drop {st.get('last_drop')}, blocks {len(load('blocks.json', {}))}")
     if not cfg["ai"]["enabled"]:
         return notify.owner(cfg, "📋 burrowguard daily (no AI review)\n" + "\n".join(tail), tr=tr)

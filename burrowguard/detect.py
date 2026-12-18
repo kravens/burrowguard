@@ -20,15 +20,18 @@ import time
 from collections import defaultdict
 
 from .redact import redact
-from .util import open_log, run
+from .util import open_regular, run
 
 WINDOW = 600
 COOLDOWN = 6 * 3600
+MAX_EVENTS = 200
+MAX_KEYS = 2000
+MAX_FINDINGS = 20
 
 # The address is taken from the end of the line: sshd puts the user name (attacker text) before it.
 SSH_FAIL = re.compile(r"(?:Failed (?:password|publickey|keyboard-interactive/pam) for|Invalid user).* from (\S+) port \d+"
                       r"(?: ssh2)?(?: \[preauth\])?(?::.*)?$")
-SSH_OK = re.compile(r"^Accepted (\S+) for (\S+) from (\S+) port \d+ \S+(?:: (\S+ \S+))?$")
+SSH_OK = re.compile(r"^Accepted (\S+) for (\S+) from (\S+) port \d+ \S+(?:: (\S+ \S+).*)?$")
 NGINX = re.compile(r'^(\S+) \S+ \S+ \[[^\]]+\] "(\S+) (\S+)[^"]*" (\d{3}) \S+ "[^"]*" "([^"]*)"')
 PROBE = re.compile(
     r"\.\./|%2e%2e|%252e|/etc/passwd|/\.env\b|/\.git/|/\.aws|/\.ssh|/wp-(?:login|admin|content|includes)|"
@@ -57,7 +60,7 @@ def _trusted(cfg, ip):
 
 def read_new(path, st, key, max_bytes=8 << 20):
     """Lines appended to path since the last call (follows rotation by inode). First call reads nothing."""
-    f = open_log(path)
+    f = open_regular(path)
     if not f:
         return []
     with f:
@@ -91,7 +94,9 @@ def journal(since, *args, cursor=None):
         return [], cursor
     if p.returncode and cursor:  # cursor vacuumed away: fall back to time once
         return journal(since, *args)
-    lines = p.stdout.splitlines()
+    lines = p.stdout.split("\n")
+    if lines and lines[-1] == "":
+        lines.pop()
     if lines and lines[-1].startswith("-- cursor: "):
         return lines[:-1], lines[-1][len("-- cursor: "):]
     return lines, cursor
@@ -176,8 +181,8 @@ class Detector:
                     if (status.startswith("2") and PROBE.search(bare)
                             and self._once(f"web-exploit-success|{bare[:100]}", COOLDOWN)):
                         self.findings.append(dict(
-                            rule="web-exploit-success", severity="critical", service="nginx", ip=ip,
-                            indicators=[f"path:{bare[:100]}"], count=1, window=0, share="ask", block=True,
+                            rule="web-exploit-success", severity="critical", service="nginx", ip=ip or None,
+                            indicators=[f"path:{bare[:100]}"], count=1, window=0, share="ask", block=bool(ip),
                             detail=f"{status} for exploit-looking {method} {redact(bare)[:120]} from {ip} ({n})"))
                 if method not in ("GET", "HEAD", "OPTIONS") and "/api/" in bare and status.startswith("2"):
                     self.add("api-write-burst", ip, f"method:{method}")
@@ -185,7 +190,7 @@ class Detector:
     def _once(self, key, ttl):
         """True the first time key is seen within ttl seconds (findings that bypass evaluate)."""
         cool = self.st.setdefault("cooldown", {})
-        if cool.get(key, 0) > self.now:
+        if len(self.findings) >= MAX_FINDINGS or cool.get(key, 0) > self.now:
             return False
         cool[key] = self.now + ttl
         return True
@@ -217,16 +222,23 @@ class Detector:
         cool = self.st.setdefault("cooldown", {})
         for (rule, ip), evs in self.events.items():
             k = f"{rule}|{ip}"
-            hist[k] = [e for e in hist.get(k, []) if e[0] > self.now - WINDOW] + [list(e) for e in evs]
+            if cool.get(k, 0) > self.now:
+                hist.pop(k, None)
+                continue
+            hist[k] = ([e for e in hist.get(k, []) if e[0] > self.now - WINDOW]
+                       + [list(e) for e in evs])[-MAX_EVENTS:]
         for k in list(hist):
             hist[k] = [e for e in hist[k] if e[0] > self.now - WINDOW]
             if not hist[k]:
                 del hist[k]
-                continue
+        if len(hist) > MAX_KEYS:
+            for k in sorted(hist, key=lambda x: len(hist[x]))[:len(hist) - MAX_KEYS]:
+                del hist[k]
+        for k in list(hist):
             rule, ip = k.split("|", 1)
             sev, svc, thr, share, blk = self.RULES[rule]
             thr = self.d[thr] if isinstance(thr, str) else thr
-            if len(hist[k]) < thr or cool.get(k, 0) > self.now:
+            if len(hist[k]) < thr or cool.get(k, 0) > self.now or len(self.findings) >= MAX_FINDINGS:
                 continue
             cool[k] = self.now + COOLDOWN
             inds = []

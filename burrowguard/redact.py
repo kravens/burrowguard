@@ -5,6 +5,7 @@ Two levels:
                  bech32 secrets, query strings.
   public_safe()  colony whistles: a short indicator is either already clean or dropped whole.
 """
+import ipaddress
 import re
 
 SECRET_WORDS = re.compile(
@@ -74,16 +75,33 @@ def clean_for_phone(text, limit):
 
 # Wallet data and node identity must never reach a colony, even inside an attacker's request path.
 PUBLIC_FORBIDDEN = re.compile(
-    r"\b(bc1|tb1|bcrt1)[0-9a-z]{8,}|\b[13mn2][1-9A-HJ-NP-Za-km-z]{25,34}\b|"   # addresses
-    r"\b[xyztuv]pub[1-9A-HJ-NP-Za-km-z]{20,}|"                                  # extended keys
-    r"\b[a-z2-7]{56}\.onion\b|"                                                  # onion v3
-    r"[\w.+-]+@[\w-]+\.[\w.]+|"                                                  # emails, lightning addresses
-    r"(?<![0-9a-f])(?:0[23])?[0-9a-f]{64}(?![0-9a-f])", re.I)                      # node pubkeys, txids
+    r"(?<![a-z0-9])(bc1|tb1|bcrt1)[0-9a-z]{8,}|"                               # bech32 addresses
+    r"(?<![a-z0-9])[13mn2][1-9A-HJ-NP-Za-km-z]{25,34}(?![a-z0-9])|"             # base58 addresses
+    r"(?<![a-z0-9])[xyztuv]pub[1-9A-HJ-NP-Za-km-z]{20,}|"                       # extended keys
+    r"(?<![a-z0-9])[a-z2-7]{56}\.onion(?![a-z0-9])|"                            # onion v3
+    r"[\w.+-]+@[\w-]+\.[\w.]+|"                                                 # emails, lightning addresses
+    r"(?<![0-9a-f])(?:0[23])?[0-9a-f]{64}(?![0-9a-f])", re.I)                   # node pubkeys, txids
+
+
+def _has_ip(text):
+    """True if text holds an IPv4 or IPv6 address. A run of hex digits, dots and colons is tried whole
+    and after its first colon, so a prefix such as `ua:` cannot hide the address behind it."""
+    for run in re.findall(r"[0-9a-f.:]+", text, re.I):
+        for cand in (run, run.partition(":")[2]):
+            if not any(c.isalnum() for c in cand):  # a bare "::" in a path is not an address
+                continue
+            try:
+                ipaddress.ip_address(cand.strip("."))
+                return True
+            except ValueError:
+                pass
+    return False
 
 
 def public_safe(text, private_terms=()):
     """True only if text can go to a colony unchanged."""
-    if not text or redact(text) != text or PUBLIC_FORBIDDEN.search(text) or CONTROL_CHARS.search(text):
+    if (not text or redact(text) != text or PUBLIC_FORBIDDEN.search(text) or _has_ip(text)
+            or CONTROL_CHARS.search(text)):
         return False
     low = text.lower()
     return not any(t and t.lower() in low for t in private_terms)

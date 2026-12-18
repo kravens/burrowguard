@@ -104,8 +104,10 @@ def check_url(url):
         addrs = {i[4][0] for i in socket.getaddrinfo(u.hostname, u.port or 80, proto=socket.IPPROTO_TCP)}
     except OSError as e:
         raise RuntimeError(f"ai.url host does not resolve: {e}") from None
-    if any(ipaddress.ip_address(x.split("%")[0]).is_global for x in addrs):
-        raise RuntimeError("ai.url uses plain http to a public address; use https")
+    for x in addrs:
+        a = ipaddress.ip_address(x.split("%")[0])
+        if (getattr(a, "ipv4_mapped", None) or a).is_global:
+            raise RuntimeError("ai.url uses plain http to a public address; use https")
 
 
 def _api_key(a):
@@ -135,7 +137,7 @@ def _openai(a, system, prompt, schema):
     req = urllib.request.Request(a["url"].rstrip("/") + "/chat/completions", data=json.dumps(body).encode(),
                                  headers=headers, method="POST")
     try:
-        with urllib.request.build_opener(_NoRedirect).open(req, timeout=a["timeout"]) as r:
+        with urllib.request.build_opener(_NoRedirect, urllib.request.ProxyHandler({})).open(req, timeout=a["timeout"]) as r:
             raw = r.read(MAX_REPLY + 1)
     except urllib.error.HTTPError as e:
         detail = e.read(2000).decode(errors="replace")

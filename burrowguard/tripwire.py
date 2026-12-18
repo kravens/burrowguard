@@ -17,21 +17,46 @@ import time
 from . import colony, detect, firewall, notify
 from .redact import redact
 from .transport import Transport
-from .util import STATE, load, locked, log, run, save, tail_lines
+from .util import STATE, load, locked, log, open_regular, run, save, tail_lines
 
 LATCH = os.path.join(STATE, "TRIPPED")
+OBSERVED = os.path.join(STATE, "OBSERVED")
+HASH_MAX = 64 << 20
+SQLITE_TIMEOUT = 20
+MAX_LIST = 100_000
 
 
-def lncli(cfg, *args):
-    return json.loads(run(["lncli", *args], user=cfg["lnd"]["user"], timeout=40))
+def lncli(cfg, *args, timeout=40):
+    return json.loads(run(["lncli", *args], user=cfg["lnd"]["user"], timeout=timeout))
+
+
+def latch_state():
+    """('tripped' | 'observed' | 'armed', the marker's text). Both markers hold until `rearm`."""
+    for state, path in (("tripped", LATCH), ("observed", OBSERVED)):
+        try:
+            with open(path) as f:
+                return state, f.read(400).strip()
+        except OSError:
+            pass
+    return "armed", ""
+
+
+def payments(cfg, now):
+    """Payments created in the last 48 h (lncli lists the newest first). A full list is a cut list:
+    raise, so a flood of failed payments counts as a blind tripwire instead of hiding older ones."""
+    pays = lncli(cfg, "listpayments", "--include_incomplete=true", "--creation_date_start",
+                 str(now - 48 * 3600), "--max_payments", str(MAX_LIST))["payments"]
+    if len(pays) >= MAX_LIST:
+        raise RuntimeError(f"payment list cut at {MAX_LIST:,} in 48 h; after checking: "
+                           "lncli deletepayments --failed_payments_only")
+    return pays
 
 
 # ---------------------------------------------------------------- money
 def net_outflow(cfg, now):
     """Sats that left via LN in the last 1h and 24h minus settled invoices, and fees paid in 1h."""
     start = str(now - 48 * 3600)
-    pays = lncli(cfg, "listpayments", "--include_incomplete=true", "--creation_date_start", start,
-                 "--max_payments", "100000")["payments"]
+    pays = payments(cfg, now)
     invs = lncli(cfg, "listinvoices", "--creation_date_start", start, "--max_invoices", "100000")["invoices"]
     acked = set(load("acked.json", []))  # payment hashes the owner confirmed via `burrowguard rearm`
     pays = [p for p in pays if p.get("payment_hash") not in acked and p["status"] in ("SUCCEEDED", "IN_FLIGHT")]
@@ -90,12 +115,18 @@ def _sqlite_release(db_path):
         return
     for suffix in ("-shm", "-wal"):
         try:
-            s = os.stat(db_path + suffix, follow_symlinks=False)
-            if s.st_uid == 0 and d.st_uid != 0 and stat.S_ISREG(s.st_mode):
-                os.chown(db_path + suffix, d.st_uid, d.st_gid, follow_symlinks=False)
-                os.chmod(db_path + suffix, stat.S_IMODE(d.st_mode))
+            fd = os.open(db_path + suffix, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        except OSError:
+            continue
+        try:
+            s = os.fstat(fd)
+            if stat.S_ISREG(s.st_mode) and s.st_nlink == 1 and s.st_uid == os.geteuid() != d.st_uid:
+                os.fchown(fd, d.st_uid, d.st_gid)
+                os.fchmod(fd, stat.S_IMODE(d.st_mode) & 0o666)   # never setuid or exec bits
         except OSError:
             pass
+        finally:
+            os.close(fd)
 
 
 def lnbits_check(cfg, now, st):
@@ -103,13 +134,18 @@ def lnbits_check(cfg, now, st):
     lb = cfg["lnbits"]
     acked = st.get("lnbits_acked_at", 0)  # set by rearm: payments before it were confirmed by the owner
     since = lambda secs: max(now - secs, acked)
-    try:
-        with open(lb["env"]) as f:
-            env = f.read()
-    except OSError:  # settings may live only in the database
-        env = ""
+    env = ""
+    f = open_regular(lb["env"])
+    if f:
+        try:
+            with f:
+                env = f.read(1 << 20).decode(errors="replace")
+        except OSError:
+            pass
     envv = lambda k: (re.findall(rf'^[ \t]*{k}[ \t]*=[ \t]*["\']?(-?\w*)', env, re.M) or [""])[-1]
     db = sqlite3.connect(f"file:{lb['db']}?mode=ro", uri=True, timeout=20)
+    end = time.monotonic() + SQLITE_TIMEOUT
+    db.set_progress_handler(lambda: time.monotonic() > end, 10_000)
     try:
         def setting(k, default):
             r = db.execute("SELECT value FROM system_settings WHERE id = ?", (k,)).fetchone()
@@ -168,15 +204,13 @@ def unit_active(u):
     return subprocess.run(["systemctl", "is-active", "--quiet", u]).returncode == 0
 
 
-def evidence(cfg, reason):
-    d = os.path.join(STATE, "evidence", time.strftime("%Y%m%dT%H%M%S"))
+def evidence(cfg, reason, d):
     os.makedirs(d, mode=0o700, exist_ok=True)
     with open(os.path.join(d, "reason.txt"), "w") as f:
         f.write(reason + "\n")
     try:
         with open(os.path.join(d, "payments.json"), "w") as f:
-            json.dump(lncli(cfg, "listpayments", "--include_incomplete=true", "--creation_date_start",
-                            str(int(time.time()) - 48 * 3600), "--max_payments", "100000"), f)
+            json.dump(payments(cfg, int(time.time())), f)
     except Exception as e:  # noqa: BLE001
         log(f"evidence: payments {e}")
     if cfg["lnbits"]["enabled"]:
@@ -194,41 +228,46 @@ def evidence(cfg, reason):
             lines = tail_lines(os.path.join(nd, n), 5000, max_bytes=16 << 20)
             with open(os.path.join(d, f"nginx-{n}"), "w") as f:
                 f.write("".join(l + "\n" for l in lines))
-    return d
+
+
+def contain(cfg):
+    """Stop and mask the spend units, close the RPC ports. Safe to repeat: the latched run calls it every
+    minute, because runtime masks and nft tables are gone after a reboot. Returns (stopped, closed)."""
+    stopped = [u for u in cfg["contain"]["spend_units"] if unit_active(u)]
+    for u in cfg["contain"]["spend_units"]:
+        # Inactive units too: one still starting, or started by a timer, must not come up.
+        subprocess.run(["systemctl", "mask", "--runtime", "--now", u], capture_output=True)
+    return stopped, firewall.ports(cfg, close=True)[1]
 
 
 def trip(cfg, reason, tr=None):
-    """Contain: stop spend apps, close the remote RPC ports, revoke listed macaroons. Latches."""
-    if os.path.exists(LATCH):
-        return
-    with open(LATCH, "w") as f:
-        f.write(f"{dt.datetime.now():%F %T} {reason}\n")
+    """Contain: stop spend apps, close the remote RPC ports, revoke listed macaroons. Latches.
+    False if already tripped or observed."""
+    if latch_state()[0] != "armed":
+        return False
     observe = cfg["contain"]["mode"] != "contain"
+    mark = OBSERVED if observe else LATCH
+    os.makedirs(STATE, mode=0o700, exist_ok=True)
+    with open(mark, "w") as f:
+        f.write(f"{dt.datetime.now():%F %T} {reason}\n")
+        f.flush()
+        os.fsync(f.fileno())
     stopped, revoked, closed = [], [], []
     if not observe:
-        for u in cfg["contain"]["spend_units"]:
-            if unit_active(u):
-                # runtime mask: survives restarts by watchdogs, cleared at reboot (the latch re-stops then)
-                subprocess.run(["systemctl", "mask", "--runtime", "--now", u], capture_output=True)
-                stopped.append(u)
+        stopped, closed = contain(cfg)
         for mid in cfg["contain"]["macaroon_ids"]:
             try:
-                lncli(cfg, "deletemacaroonid", str(int(mid)))
+                lncli(cfg, "deletemacaroonid", str(int(mid)), timeout=10)
                 revoked.append(str(mid))
             except Exception as e:  # noqa: BLE001
                 log(f"deletemacaroonid {mid}: {e}")
-        closed = firewall.ports(cfg, close=True)[1] if firewall.backend(cfg) != "none" else []
+    ev = os.path.join(STATE, "evidence", time.strftime("%Y%m%dT%H%M%S"))
     log(f"TRIPPED: {reason}; stopped {stopped}, revoked {revoked}, closed {closed}")
-    try:
-        ev = evidence(cfg, reason)
-    except Exception as e:  # noqa: BLE001 - the owner must hear about the trip regardless
-        ev = f"not saved ({type(e).__name__})"
-        log(f"evidence failed: {e}")
     svc = "lnbits" if reason.startswith("LNbits") else "lnd"
     shared = colony.outgoing(cfg, [dict(
         rule="node-contained", severity="critical", service=svc, ip=None,
         indicators=colony.version_indicators(svc), count=1, window=0, share="ask", block=False,
-        action="contained", detail=f"tripwire: {reason}")], tr=tr)
+        action="observed" if observe else "contained", detail=f"tripwire: {reason}")], tr=tr)
     notify.owner(cfg, (
         f"🚨 BURROWGUARD TRIPWIRE FIRED\n{reason}\n\n"
         + ("Observe mode: nothing was stopped.\n" if observe else
@@ -240,6 +279,11 @@ def trip(cfg, reason, tr=None):
         "Stopping lnd as well blocks every spend, but long lnd downtime makes peers force-close channels "
         "and misses breaches: keep it short." + "".join("\n" + x for x in shared)),
         key="trip-" + str(int(time.time())), tr=tr)
+    try:
+        evidence(cfg, reason, ev)
+    except Exception as e:  # noqa: BLE001 - the owner already heard about the trip
+        log(f"evidence failed: {e}")
+    return True
 
 
 def rearm(cfg):
@@ -247,23 +291,22 @@ def rearm(cfg):
     with locked("state.json", {}) as st:  # waits for a running tripwire, which would save its old state
         if cfg["lnd"]["enabled"]:
             try:
-                pays = lncli(cfg, "listpayments", "--include_incomplete=true", "--creation_date_start",
-                             str(int(time.time()) - 48 * 3600), "--max_payments", "100000")["payments"]
+                pays = payments(cfg, int(time.time()))
                 save("acked.json", [p["payment_hash"] for p in pays if p["status"] in ("SUCCEEDED", "IN_FLIGHT")])
             except Exception as e:  # noqa: BLE001 - lnd down must not keep the node contained
                 log(f"rearm: payments not acked ({e}); LN outflow may trip again")
         st.pop("balance", None)
         st["lnbits_acked_at"] = int(time.time())  # LNbits payments so far are acked too
-    if os.path.exists(LATCH):
-        os.remove(LATCH)
+    for path in (LATCH, OBSERVED):
+        if os.path.exists(path):
+            os.remove(path)
     started = []
     for u in cfg["contain"]["spend_units"]:
         subprocess.run(["systemctl", "unmask", "--runtime", u], capture_output=True)
         if subprocess.run(["systemctl", "is-enabled", "--quiet", u]).returncode == 0:
             subprocess.run(["systemctl", "start", "--no-block", u], capture_output=True)
             started.append(u)
-    if firewall.backend(cfg) != "none":
-        firewall.ports(cfg, close=False)
+    firewall.ports(cfg, close=False)
     return started
 
 
@@ -283,16 +326,22 @@ def file_hashes(cfg, cache):
         try:
             if os.path.islink(p):
                 out[p] = "link:" + os.readlink(p)
-            elif os.path.isfile(p):
-                s = os.stat(p)
+                continue
+            f = open_regular(p)
+            if not f:
+                continue
+            with f:
+                s = os.fstat(f.fileno())
                 sig = f"{s.st_size}:{s.st_mtime_ns}:{s.st_ctime_ns}:{s.st_ino}"
                 if cache.get(p, [None])[0] == sig:
                     out[p] = cache[p][1]
+                elif s.st_size > HASH_MAX:
+                    out[p] = "unhashed:" + sig          # any change still alerts: ctime cannot be set back
                 else:
-                    h = hashlib.sha256()
-                    with open(p, "rb") as f:
-                        for chunk in iter(lambda: f.read(1 << 20), b""):
-                            h.update(chunk)
+                    h, left = hashlib.sha256(), s.st_size   # never past the size we saw: the file may be growing
+                    while left > 0 and (chunk := f.read(min(left, 1 << 20))):
+                        h.update(chunk)
+                        left -= len(chunk)
                     out[p] = h.hexdigest()
                 new_cache[p] = [sig, out[p]]
         except OSError:
@@ -336,11 +385,11 @@ def run_once(cfg):
 def _run_once(cfg, st):
     now = int(time.time())
     tr = Transport(cfg)
+    firewall.restore(cfg)
     if os.path.exists(LATCH) and cfg["contain"]["mode"] == "contain":
-        for u in cfg["contain"]["spend_units"]:  # after a reboot the runtime masks are gone
-            if unit_active(u):
-                subprocess.run(["systemctl", "mask", "--runtime", "--now", u], capture_output=True)
-                log(f"latched: re-stopped {u}")
+        stopped, _ = contain(cfg)
+        if stopped:
+            log(f"latched: re-stopped {', '.join(stopped)}")
     alerts = []
 
     if cfg["lnd"]["enabled"]:
@@ -435,7 +484,7 @@ def _run_once(cfg, st):
         if f["block"] and f["ip"] and cfg["detect"]["block_local"] and cfg["contain"]["mode"] == "contain":
             ok, why = firewall.block(cfg, f["ip"], cfg["colony"]["block_ttl"], f["rule"], "local")
             f["action"] = "blocked" if ok else "observed"
-            f["detail"] += " — blocked 24h" if ok else f" — not blocked: {why}"
+            f["detail"] += f" — blocked {cfg['colony']['block_ttl'] // 3600}h" if ok else f" — not blocked: {why}"
     if findings:
         alerts += [f"[{f['severity']}] {f['detail']}" for f in findings]
         alerts += colony.outgoing(cfg, findings, tr=tr)

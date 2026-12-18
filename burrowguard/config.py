@@ -44,7 +44,8 @@ DEFAULTS = {
     "contain": {
         "mode": "contain",              # "contain" stops spend units on a trip, "observe" only alerts
         "spend_units": ["lnbits", "thunderhub", "btcpayserver", "rtl", "lndg-controller"],
-        # On a trip: refuse new non-loopback connections to these ports (LND REST/gRPC, bitcoind RPC).
+        # On a trip: block non-loopback traffic to these ports (LND REST/gRPC, bitcoind RPC);
+        # nft drops all outside traffic, ufw refuses new connections only.
         "close_ports": [8080, 10009, 8332],
         # On a trip: `lncli deletemacaroonid` for these root key ids (bake one per app to use this).
         "macaroon_ids": [],
@@ -128,12 +129,11 @@ def _merge(base, over, path=""):
 def load(path=None):
     cfg = copy.deepcopy(DEFAULTS)
     path = path or PATH
-    if os.path.exists(path):
-        with open(path, "rb") as f:
-            user = tomllib.load(f)
-        if "versions" in user:
-            cfg["versions"] = {}
-        _merge(cfg, user)
+    with open(path, "rb") as f:
+        user = tomllib.load(f)
+    if "versions" in user:
+        cfg["versions"] = {}
+    _merge(cfg, user)
     t = cfg["transport"]
     if not t["socket"]:
         t["socket"] = os.path.join(t["home"], "dev", "wn-agent.sock" if t["backend"] == "wn-agent" else "wnd.sock")

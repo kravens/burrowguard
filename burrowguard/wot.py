@@ -37,7 +37,10 @@ def refresh(cfg, latest=nostr.latest):
         _newer(cache, 3, got[owner])
     if f"3:{owner}" not in cache:
         raise RuntimeError("owner follow list not found on the relays")
-    people = [owner] + sorted(set(cache[f"3:{owner}"]["p"]) - {owner})[:MAX_PEOPLE]
+    follows = sorted(set(cache[f"3:{owner}"]["p"]) - {owner})
+    if len(follows) > MAX_PEOPLE:
+        log(f"wot: {len(follows)} follows, keeping first {MAX_PEOPLE}")
+    people = [owner] + follows[:MAX_PEOPLE]
     for ev in latest(relays, people, 30000, d=LIST_D).values():
         _newer(cache, 30000, ev)
     sentries = {}

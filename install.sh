@@ -20,7 +20,7 @@ burrowguard-wot.service burrowguard-wot.timer burrowguard-chat.service burrowgua
 
 if [ "${1:-}" = "--uninstall" ]; then
   systemctl disable --now burrowguard-tripwire.timer burrowguard-review.timer burrowguard-wot.timer \
-    burrowguard-chat.service 2>/dev/null || true
+    burrowguard-chat.service burrowguard-wnd.service 2>/dev/null || true
   for u in $UNITS; do rm -f "/etc/systemd/system/$u"; done
   rm -f /etc/systemd/system/*.service.d/burrowguard-latch.conf
   rm -rf "$LIB" "$BIN"
@@ -71,6 +71,7 @@ for u in $UNITS; do install -m 644 "systemd/$u" /etc/systemd/system/; done
 # Latch: spend apps cannot start while TRIPPED exists, even in the minute after a reboot.
 for u in $(python3 -I -c "import sys; sys.path.insert(0, '$LIB'); from burrowguard import config
 print(' '.join(config.load()['contain']['spend_units']))"); do
+  u=${u%.service}
   install -d "/etc/systemd/system/$u.service.d"
   printf '[Unit]\nConditionPathExists=!%s/TRIPPED\n' "$STATE" > "/etc/systemd/system/$u.service.d/burrowguard-latch.conf"
 done
@@ -83,7 +84,10 @@ id "$tuser" >/dev/null 2>&1 || useradd --system --home-dir /var/lib/burrowguard-
 
 systemctl daemon-reload
 systemctl enable --now burrowguard-tripwire.timer burrowguard-review.timer burrowguard-wot.timer
-[ "$backend" = wn ] && systemctl enable --now burrowguard-wnd.service
+if [ "$backend" = wn ]; then
+  install -d -m 700 -o "$tuser" -g "$tuser" /var/lib/burrowguard-wn
+  systemctl enable --now burrowguard-wnd.service
+fi
 
 if python3 -I -c "import sys; sys.path.insert(0, '$LIB')
 from burrowguard.transport import Transport; from burrowguard import config

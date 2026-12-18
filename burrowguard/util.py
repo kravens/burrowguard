@@ -40,7 +40,10 @@ def load(name, default):
     try:
         with open(os.path.join(STATE, name)) as f:
             return json.load(f)
-    except (OSError, ValueError):
+    except OSError:
+        return default
+    except ValueError:
+        log(f"{name} is not valid JSON: starting from the default")
         return default
 
 
@@ -50,12 +53,14 @@ def save(name, obj):
     tmp = f"{path}.tmp{os.getpid()}"
     with open(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f:
         json.dump(obj, f)
+        f.flush()
+        os.fsync(f.fileno())
     os.replace(tmp, path)
 
 
-def open_log(path):
-    """A log file opened for reading, or None. Refuses symlinks, FIFOs and devices: log directories
-    such as /var/log/nginx are writable by the service user, which must not hang or steer us."""
+def open_regular(path):
+    """A regular file opened for reading, or None. Refuses symlinks, FIFOs and devices and never
+    blocks: the path may belong to a user who must not hang or steer root."""
     try:
         fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     except OSError:
@@ -68,7 +73,7 @@ def open_log(path):
 
 def tail_lines(path, n, max_bytes=64 << 20):
     """The last n lines of a regular file (at most max_bytes read)."""
-    f = open_log(path)
+    f = open_regular(path)
     if not f:
         return []
     with f:

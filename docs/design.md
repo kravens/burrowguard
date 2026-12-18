@@ -15,10 +15,12 @@ runners trust each other, over an end-to-end encrypted White Noise (Marmot/MLS) 
 
 ## What trips, what only alerts
 
-A trip contains: it runtime-masks the spend apps, refuses new outside connections to the RPC ports
-(LND REST 8080, gRPC 10009, bitcoind 8332; loopback keeps working), deletes listed macaroon root
-keys, copies evidence, and latches. lnd and bitcoind keep running, so no channel is force-closed.
-A systemd drop-in (`ConditionPathExists=!TRIPPED`) keeps spend apps down across reboots.
+A trip contains: it runtime-masks the spend apps, blocks non-loopback traffic to the RPC ports
+(LND REST 8080, gRPC 10009, bitcoind 8332; loopback keeps working — nft drops all outside traffic
+to those ports, while ufw refuses new connections only), deletes listed macaroon root keys, copies
+evidence, and latches. lnd and bitcoind keep running, so no channel is force-closed. A systemd
+drop-in (`ConditionPathExists=!TRIPPED`) keeps spend apps down across reboots. In `observe` mode a
+trip writes `OBSERVED` instead of `TRIPPED`, so alerts fire once without holding spend apps down.
 
 Trips are numbers read from lncli and sqlite, never log text, because an outsider can write any log
 line and must not be able to take a node's shop offline:
@@ -51,7 +53,8 @@ threshold, then cools down 6 h.
 | `lnd-auth-fail` | `lnd.log` | alert |
 
 When nginx takes the client address from a header (`real_ip`, Cloudflare), nginx findings carry no
-IP at all: a forged header must not make honest sentries frame an innocent address.
+IP at all: a forged header must not make honest sentries frame an innocent address. Work and state
+are bounded at 20 findings per run and 500 active firewall blocks.
 
 ## Chats
 
@@ -62,7 +65,9 @@ IP at all: a forged header must not make honest sentries frame an innocent addre
 
 The sentry obeys only the owner's key, only in the pinned owner group, and only while that group
 has exactly two members. In a colony it only posts and reads whistles; nothing said there is a
-command. Only the owner (and `colony.inviters`) may add the sentry to a group.
+command. With the `wn-agent` backend, only the owner (and `colony.inviters`) may add the sentry to
+a group; on `wn` anyone can add the sentry to a group, and a group is only treated as a colony
+after the owner sends `join` or lists it in `transport.colony_groups`.
 
 ## Trust
 

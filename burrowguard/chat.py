@@ -20,10 +20,9 @@ from . import ai, colony, firewall, notify, tripwire, wot
 from .nostr import hex_npub, npub_hex
 from .redact import CONTROL_CHARS, INJECTION, agent_redact, clean_for_phone
 from .transport import Transport
-from .util import load, locked, log
+from .util import load, locked, log, run
 
 APPROVE_TTL = 600
-DIRECT_CHECK_TTL = 600
 
 
 AGENT_PROMPT = """You are the owner's operator assistant for {desc}. The owner chats with you from a \
@@ -181,18 +180,19 @@ class Owner:
     # ------------------------------------------------------------ status verbs
     def status(self):
         st = load("state.json", {})
-        lines = [f"🚨 TRIPPED: {open(tripwire.LATCH).read().strip()[:300]}" if os.path.exists(tripwire.LATCH)
-                 else "Tripwire: armed"]
+        latch, why = tripwire.latch_state()
+        lines = [{"tripped": f"🚨 TRIPPED: {why[:300]}",
+                  "observed": f"👀 Observe mode, would have tripped: {why[:300]}"}.get(latch, "Tripwire: armed")]
         age = int(time.time()) - st.get("last_run", 0)
         lines.append(f"Last tripwire run {age}s ago" + (" (STALE)" if age > 300 else ""))
         ln = self.cfg["lnd"]
         if ln["enabled"]:
             lines.append(f"Net LN outflow {st.get('last_net')}, balance drop {st.get('last_drop')} "
                          f"(trip 1h {ln['trip_net_1h']:,} / 24h {ln['trip_net_24h']:,})")
-        states = {u: subprocess.run(["systemctl", "is-active", u], capture_output=True, text=True).stdout.strip()
+        states = {u: run(["systemctl", "is-active", u], check=False).strip()
                   for u in self.cfg["contain"]["spend_units"]}
         lines.append("Spend apps: " + ", ".join(f"{u} {s}" for u, s in states.items() if s != "inactive"
-                                                 or os.path.exists(tripwire.LATCH)))
+                                                 or latch == "tripped"))
         lines.append(f"Firewall blocks: {len(load('blocks.json', {}))}")
         try:
             acct = self.tr.ids()["account"]
@@ -213,10 +213,10 @@ class Owner:
         return "\n".join(lines)
 
     def alerts(self):
-        lines = subprocess.run(
+        lines = run(
             ["journalctl", "-q", "--no-pager", "-o", "cat", "--since", "-7d", "-u", "burrowguard-tripwire.service",
              "-u", "burrowguard-review.service", "-g", r"^\S+ \S+ (ALERT|TRIPPED|verdict|review failed|latched)"],
-            capture_output=True, text=True).stdout.splitlines()
+            check=False).splitlines()
         return "Last 7 days:\n" + "\n".join(l[:300] for l in lines[-12:]) if lines else "No alerts in 7 days."
 
     def verdict(self):
@@ -228,12 +228,13 @@ class Owner:
 
     def colony(self):
         c = load("colony.json", {})
+        w, now = wot.get(), time.time()
         peers = c.get("peers", {})
-        vouched = sum(1 for p in peers.values() if p.get("owners"))
+        vouched = sum(1 for k in peers if wot.owners(w, k))
         reps = c.get("reports", {})
         lines = [f"Colony: {vouched} vouched sentries heard, {len(peers) - vouched} unvouched.",
                  f"IPs reported in 6 h: {len(reps)}; held whistles: {', '.join(c.get('pending', {})) or 'none'}"]
-        lines += [f"  {ip}: {len({p for r in rs for p in r[2]})} owner(s)" for ip, rs in list(reps.items())[:10]]
+        lines += [f"  {ip}: {len(colony.vouchers(w, rs, now)[1])} owner(s)" for ip, rs in list(reps.items())[:10]]
         silent = colony.silent_peers()
         if silent:
             lines.append(f"Silent for >48 h: {len(silent)}")
@@ -257,17 +258,19 @@ class Owner:
     def verb(self, cmd, args):
         if cmd == "block" and args:
             hours = float(args[1]) if len(args) > 1 and re.fullmatch(r"\d+(\.\d+)?", args[1]) else 24
+            hours = min(hours, self.cfg["colony"]["max_block_ttl"] / 3600)
             ok, why = firewall.block(self.cfg, args[0], hours * 3600, "owner", "owner")
             return f"Blocked {args[0]} for {hours:g}h." if ok else f"Not blocked: {why}"
         if cmd == "unblock" and args:
-            return f"Unblocked {args[0]}." if firewall.unblock(args[0]) else "No such block."
+            return (f"Unblocked {args[0]}." if firewall.unblock(args[0])
+                    else "Not unblocked: no such block, or the firewall command failed (see the journal).")
         if cmd == "share" and args:
             return colony.share(self.cfg, args[0].lower(), self.tr)
         if cmd == "contain":
-            if os.path.exists(tripwire.LATCH):
-                return "Already tripped."
-            tripwire.trip(self.cfg, "owner asked to contain", self.tr)
-            return "Contained."
+            if not tripwire.trip(self.cfg, "owner asked to contain", self.tr):
+                return "Already tripped (or observed, in observe mode): `rearm` first."
+            return ("Contained." if self.cfg["contain"]["mode"] == "contain"
+                    else "Observe mode: alert sent, nothing stopped (contain.mode).")
         if cmd == "rearm":
             if args and self.rearm_code and args[0] == self.rearm_code[0] and time.time() < self.rearm_code[1]:
                 self.rearm_code = None
@@ -277,16 +280,22 @@ class Owner:
             return (f"Re-arming starts the spend apps again and acknowledges every payment so far. "
                     f"Only do this after you found the cause. Reply `rearm {self.rearm_code[0]}` within 10 min.")
         if cmd in ("join", "leave") and args:
-            known = self.router_groups()
+            known = set(self.router_groups()) | set(load("colonies.json", []))
             match = [g for g in known if g.startswith(args[0].lower())]
             if len(match) != 1:
                 return "Give a unique prefix of a group id from `groups`."
+            g = match[0]
+            if cmd == "join" and g == self.tr.ids()["owner_group"]:
+                return "That is the owner chat."
             with locked("colonies.json", []) as cols:
-                if cmd == "join" and match[0] not in cols and match[0] != self.tr.ids()["owner_group"]:
-                    cols.append(match[0])
-                elif cmd == "leave" and match[0] in cols:
-                    cols.remove(match[0])
-            return f"{'Joined' if cmd == 'join' else 'Left'} colony {match[0][:12]}… (restart not needed)."
+                if cmd == "join":
+                    if g not in cols:
+                        cols.append(g)
+                else:
+                    if g not in cols:
+                        return "Not a colony joined from chat (config colonies: transport.colony_groups)."
+                    cols.remove(g)
+            return f"{'Joined' if cmd == 'join' else 'Left'} colony {g[:12]}… (restart not needed)."
         if cmd == "wot":
             try:
                 w = wot.refresh(self.cfg)
@@ -341,7 +350,7 @@ class Owner:
                     "\n".join(CONTROL_CHARS.sub("", c)[:300] for c in cmds) + ")"
             # Shown whole or refused: a URL would be masked and a long command cut on the phone.
             refused = [c for c in cmds if SPEND_OR_SECRET.search(c) or CONTROL_CHARS.search(c) or len(c) > 400
-                       or re.search(r"https?://|\bwww\.", c, re.I)]
+                       or len(c.splitlines()) > 1 or re.search(r"https?://|\bwww\.", c, re.I)]
             if refused:
                 self.hist.append("[burrowguard] refused: " + "; ".join(refused))
                 return (clean_for_phone(reply, 2000) + "\n\n⛔ Refused (spend/secret/burrowguard rule or too long):\n" +
@@ -353,8 +362,12 @@ class Owner:
             block = ("\n\n⚠️ Wants to run as " + a["user"] + ":\n" +
                      "\n".join(f"{i + 1}. {c}" for i, c in enumerate(cmds)) +
                      f"\n\nReply 'yes {code}' to run, 'no' to cancel.")
-            return clean_for_phone(reply, max(200, min(1500, 3400 - len(block)))) + block
+            return clean_for_phone(reply, max(200, min(1500, 3000 - len(block)))) + block
         return clean_for_phone(reply, 2000) + "\n(paused after 5 automatic steps; say 'go on' to continue)"
+
+    def _warn(self):
+        hits = sorted({m.group(0).lower() for m in INJECTION.finditer("\n".join(self.hist[-6:]))})
+        return f"\n---\nPrompt-injection phrases in command output: {', '.join(hits)[:200]}" if hits else ""
 
     def converse(self, text):
         low = text.lower().split()
@@ -378,7 +391,8 @@ class Owner:
                 follow = self.step(f"(approved commands ran; outputs are in the data) {pend['goal']}")
             except Exception as e:  # noqa: BLE001
                 follow = f"AI failed: {e}"
-            return f"Ran:\n{clean_for_phone(chr(10).join(outs), 1500)}\n---\n🤖 {follow}"
+            tail = f"\n---\n🤖 {follow}{self._warn()}"
+            return "Ran:\n" + clean_for_phone("\n".join(outs), max(200, 3450 - len(tail))) + tail
         self.pending = None  # a new message cancels an unapproved proposal
         self.hist.append(f"[owner] {text}")
         if not self.cfg["ai"]["enabled"]:
@@ -387,9 +401,7 @@ class Owner:
             reply = self.step(text)
         except Exception as e:  # noqa: BLE001
             return f"AI failed: {e}"
-        hits = sorted({m.group(0).lower() for m in INJECTION.finditer("\n".join(self.hist[-6:]))})
-        warn = f"\n---\nPrompt-injection phrases in command output: {', '.join(hits)[:200]}" if hits else ""
-        return "🤖 " + reply + warn
+        return "🤖 " + reply + self._warn()
 
     def handle(self, text):
         text = text.strip()[:1000]
@@ -412,21 +424,12 @@ class Router:
     def __init__(self, cfg, tr):
         self.cfg, self.tr = cfg, tr
         self.ids = tr.ids()
-        self.base_colonies = set(self.ids["colony_groups"]) - set(load("colonies.json", []))  # from config
+        self.base_colonies = {g.lower() for g in cfg["transport"]["colony_groups"]}
         self.owner_hex = npub_hex(cfg["node"]["owner_npub"])
         self.owner = Owner(cfg, tr)
         self.groups = {}  # group -> (messages, last time)
         self.owner.router_groups = lambda: self.groups
         self.seen = []
-        self.direct_ok = 0.0
-
-    def owner_chat_ok(self):
-        if time.time() - self.direct_ok < DIRECT_CHECK_TTL:
-            return True
-        if self.tr.direct(self.ids["owner_group"]):
-            self.direct_ok = time.time()
-            return True
-        return False
 
     def handle(self, ev):
         """Return reply text for the owner chat, or None."""
@@ -446,7 +449,7 @@ class Router:
             return None
         if ev["group"] != self.ids["owner_group"] or ev["self"] or ev["sender"] != self.owner_hex:
             return None
-        if not self.owner_chat_ok():
+        if not self.tr.direct(self.ids["owner_group"]):
             log("owner chat is not a two-person chat any more: ignoring commands")
             return None
         return self.owner.handle(ev["text"])
@@ -456,7 +459,7 @@ def main(cfg):
     tr = Transport(cfg)
     r = Router(cfg, tr)
     if not r.ids["owner_group"]:
-        raise SystemExit("no owner chat: set transport.owner_group (see `burrowguard setup`)")
+        raise SystemExit("no owner chat: run `burrowguard owner-chat` and set transport.owner_group (docs/setup.md)")
     log(f"chat listening: owner chat + {len(r.ids['colony_groups'])} colony group(s)")
     for ev in tr.events():
         try:
