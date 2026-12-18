@@ -1,0 +1,50 @@
+# /etc/burrowguard/config.toml — everything not set here keeps its default (burrowguard/config.py).
+# Unknown keys are an error, so a typo cannot silently switch a check off.
+
+[node]
+owner_npub = "npub1..."            # your main Nostr key: the only one the sentry obeys
+description = "a Raspberry Pi Bitcoin Lightning node (RaspiBlitz: LND, bitcoind, nginx, Tor)"
+context = ""                       # facts for the AI review, e.g. "LNbits was drained on <date> via <bug>"
+private_terms = []                 # never in a whistle: your domains, hostnames, onion, node alias
+
+[transport]
+backend = "wn-agent"               # "wn-agent" (MDK 0.19 agent connector) or "wn" (MDK 0.24+ wn/wnd)
+user = "burrowguard"               # owner of the White Noise home; root never holds its keys
+home = "/var/lib/burrowguard-wn"
+# owner_group = ""                 # set after `burrowguard owner-chat` (or read from <home>/notify.json)
+# colony_groups = []               # or `join <id>` from the owner chat
+
+[lnd]
+enabled = true
+user = "admin"                     # lncli runs as this user with its default macaroon
+trip_net_1h = 1_500_000            # set above your largest legitimate hour of net outflow
+trip_net_24h = 3_000_000
+trip_drop_1h = 1_500_000           # wallet + channel local + limbo balance drop, whatever moved it
+trip_drop_24h = 3_000_000
+trip_fees_1h = 50_000
+
+[lnbits]
+enabled = false
+db = "/mnt/hdd/app-data/LNBits/database.sqlite3"
+env = "/home/lnbits/lnbits/.env"
+
+[contain]
+mode = "contain"                   # "observe" alerts without stopping anything
+spend_units = ["lnbits", "lightningtipbot", "thunderhub", "btcpayserver", "rtl", "lndg-controller"]
+close_ports = [8080, 10009, 8332]  # refused from outside after a trip (loopback keeps working)
+macaroon_ids = []                  # root key ids to delete on a trip (bake one per app first)
+
+[network]
+never_block = []                   # e.g. Cloudflare's ranges if nginx is behind Cloudflare
+firewall = "auto"                  # ufw if active, else nft, else none
+
+[colony]
+share = "auto"                     # "ask": every whistle waits for your `share <id>`
+peer_block_quorum = 2              # distinct people whose sentries reported the same IP
+accept_peer_blocks = true
+inviters = []                      # npubs besides you that may add the sentry to a group
+
+[ai]
+enabled = true
+user = "admin"                     # where `claude` is logged in
+approved_shell = false             # true: Claude may propose any command, run after `yes <code>`

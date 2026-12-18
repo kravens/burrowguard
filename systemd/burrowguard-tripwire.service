@@ -1,0 +1,10 @@
+[Unit]
+Description=burrowguard tripwire (money, integrity, log signatures, colony whistles)
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/burrowguard tripwire
+TimeoutStartSec=55
+Nice=5
+UMask=0077

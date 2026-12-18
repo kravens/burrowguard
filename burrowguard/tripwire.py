@@ -1,0 +1,393 @@
+"""The tripwire: every minute, as root. Deterministic; no AI, no network except White Noise.
+
+Money checks trip (contain): Lightning net outflow, balance drop, fees, LNbits ledger and wallet
+ownership, a tripwire that went blind while lnd runs. Log signatures never trip: an outsider can
+write any log line, so they only alert, block an IP locally and whistle.
+"""
+import datetime as dt
+import hashlib
+import json
+import os
+import re
+import sqlite3
+import subprocess
+import time
+
+from . import colony, detect, firewall, notify
+from .redact import redact
+from .transport import Transport
+from .util import STATE, load, log, run, save
+
+LATCH = os.path.join(STATE, "TRIPPED")
+
+
+def lncli(cfg, *args):
+    return json.loads(run(["lncli", *args], user=cfg["lnd"]["user"], timeout=40))
+
+
+# ---------------------------------------------------------------- money
+def net_outflow(cfg, now):
+    """Sats that left via LN in the last 1h and 24h minus settled invoices, and fees paid in 1h."""
+    start = str(now - 48 * 3600)
+    pays = lncli(cfg, "listpayments", "--include_incomplete=false", "--creation_date_start", start,
+                 "--max_payments", "100000")["payments"]
+    invs = lncli(cfg, "listinvoices", "--creation_date_start", start, "--max_invoices", "100000")["invoices"]
+    acked = set(load("acked.json", []))  # payment hashes the owner confirmed via `burrowguard rearm`
+    pays = [p for p in pays if p.get("payment_hash") not in acked and p["status"] == "SUCCEEDED"]
+    out = {1: 0, 24: 0}
+    for h in out:
+        t0 = now - h * 3600
+        out[h] += sum(int(p["value_sat"]) + int(p["fee_sat"]) for p in pays if int(p["creation_date"]) >= t0)
+        out[h] -= sum(int(i["amt_paid_sat"]) for i in invs
+                      if i["state"] == "SETTLED" and int(i["settle_date"]) >= t0)
+    out["fees_1h"] = sum(int(p["fee_sat"]) for p in pays if int(p["creation_date"]) >= now - 3600)
+    return out
+
+
+def balance_total(cfg):
+    """On-chain + channel local + limbo + pending-open local: drops whatever the mechanism."""
+    w = lncli(cfg, "walletbalance")
+    c = lncli(cfg, "channelbalance")
+    p = lncli(cfg, "pendingchannels")
+    local = c.get("local_balance", {})
+    local = int(local.get("sat", 0)) if isinstance(local, dict) else int(c.get("balance", 0))
+    opening = sum(int(x.get("channel", {}).get("local_balance", 0)) for x in p.get("pending_open_channels", []))
+    return int(w.get("total_balance", 0)) + local + int(p.get("total_limbo_balance", 0)) + opening
+
+
+def balance_drop(st, total, now):
+    """Record a sample; return the drop from the highest sample in the last 1h and 24h."""
+    samples = [s for s in st.get("balance", []) if s[0] > now - 86400] + [[now, total]]
+    st["balance"] = samples[-1500:]
+    hi = lambda h: max((b for t, b in samples if t >= now - h * 3600), default=total)
+    return {1: hi(1) - total, 24: hi(24) - total}
+
+
+def lnbits_check(cfg, now, st):
+    """LNbits ledger and wallet ownership. Returns (trip reason or None, alerts). Never reads keys out."""
+    lb = cfg["lnbits"]
+    with open(lb["env"]) as f:
+        env = f.read()
+    envv = lambda k: (re.findall(rf'^[ \t]*{k}[ \t]*=[ \t]*"?(\w*)', env, re.M) or [""])[-1]
+    db = sqlite3.connect(f"file:{lb['db']}?mode=ro", uri=True, timeout=20)
+    try:
+        def setting(k, default):
+            r = db.execute("SELECT value FROM system_settings WHERE id = ?", (k,)).fetchone()
+            try:
+                return json.loads(r[0]) if r and r[0] else default
+            except ValueError:
+                return default
+        users = {setting("super_user", "")} | set(setting("lnbits_admin_users", []) or [])
+        owners = {setting("lnbits_service_fee_wallet", ""), envv("LNBITS_SERVICE_FEE_WALLET")}
+        owners |= {r[0] for r in db.execute(
+            f"SELECT id FROM wallets WHERE user IN ({','.join('?' * len(users))})", list(users))}
+        owners.discard("")
+        ph = ",".join("?" * len(owners))
+        owner_1h = -(db.execute(f"SELECT SUM(amount) FROM apipayments WHERE wallet_id IN ({ph}) AND amount < 0 "
+                                "AND status = 'success' AND time >= ?", [*owners, now - 3600]).fetchone()[0] or 0) // 1000
+        limits = [int(envv("LNBITS_WALLET_LIMIT_DAILY_MAX_WITHDRAW") or 0),
+                  int(setting("lnbits_wallet_limit_daily_max_withdraw", 0) or 0)]
+        limit = max(limits) if min(limits) >= 0 else 0
+        over = []
+        if limit > 0:
+            daystart = now - now % 86400
+            over = db.execute("SELECT w.name, -SUM(p.amount) / 1000 s FROM apipayments p JOIN wallets w ON w.id = p.wallet_id "
+                              "WHERE p.amount < 0 AND p.status = 'success' AND p.time >= ? GROUP BY p.wallet_id "
+                              "HAVING s > ? ORDER BY s DESC LIMIT 5", (daystart, limit * 1.01)).fetchall()
+        # Mass assignment class: an existing wallet's owner or keys change. Hashes only, never keys.
+        wallets = {r[0]: hashlib.sha256(f"{r[1]}|{r[2]}|{r[3]}".encode()).hexdigest()[:16]
+                   for r in db.execute('SELECT id, "user", adminkey, inkey FROM wallets')}
+        admins = hashlib.sha256(json.dumps(sorted(users)).encode()).hexdigest()[:16]
+    finally:
+        db.close()
+    st["lnbits_owner_1h"] = owner_1h
+    old, old_admins = st.get("lnbits_wallets"), st.get("lnbits_admins")
+    st["lnbits_wallets"], st["lnbits_admins"] = wallets, admins
+    if old:
+        moved = [w for w in wallets if w in old and old[w] != wallets[w]]
+        if moved:
+            return f"LNbits: owner or keys of {len(moved)} existing wallet(s) changed", []
+    if owner_1h > lb["owner_trip_1h"]:
+        return f"LNbits owner wallets (fee/admin) sent {owner_1h:,} sats in 1h (limit {lb['owner_trip_1h']:,})", []
+    if over:
+        return ("LNbits daily withdraw limit bypassed: " + ", ".join(
+            f"wallet '{redact(str(n))[:30]}' {v:,} sats today (limit {limit:,})" for n, v in over)), []
+    alerts = []
+    if old_admins and old_admins != admins:
+        alerts.append("LNbits super user / admin users changed. Was this you?")
+    if owner_1h >= lb["owner_alert_1h"] and now - st.get("lnbits_owner_alerted", 0) > 3600:
+        st["lnbits_owner_alerted"] = now
+        alerts.append(f"LNbits owner wallets (fee/admin) sent {owner_1h:,} sats in 1h. Was this you? "
+                      f"Trips at {lb['owner_trip_1h']:,}.")
+    return None, alerts
+
+
+# ---------------------------------------------------------------- containment
+def unit_active(u):
+    return subprocess.run(["systemctl", "is-active", "--quiet", u]).returncode == 0
+
+
+def evidence(cfg, reason):
+    d = os.path.join(STATE, "evidence", time.strftime("%Y%m%dT%H%M%S"))
+    os.makedirs(d, mode=0o700, exist_ok=True)
+    with open(os.path.join(d, "reason.txt"), "w") as f:
+        f.write(reason + "\n")
+    try:
+        with open(os.path.join(d, "payments.json"), "w") as f:
+            json.dump(lncli(cfg, "listpayments", "--include_incomplete=true", "--creation_date_start",
+                            str(int(time.time()) - 48 * 3600), "--max_payments", "100000"), f)
+    except Exception as e:  # noqa: BLE001
+        log(f"evidence: payments {e}")
+    if cfg["lnbits"]["enabled"]:
+        try:
+            src = sqlite3.connect(f"file:{cfg['lnbits']['db']}?mode=ro", uri=True, timeout=20)
+            dst = sqlite3.connect(os.path.join(d, "lnbits.sqlite3"))
+            src.backup(dst)
+            src.close(), dst.close()
+        except sqlite3.Error as e:
+            log(f"evidence: lnbits {e}")
+    nd = cfg["detect"]["nginx_dir"]
+    for n in (os.listdir(nd) if os.path.isdir(nd) else []):
+        if n.endswith(".log"):
+            with open(os.path.join(d, f"nginx-{n}"), "w") as f:
+                f.write(run(["tail", "-n", "5000", os.path.join(nd, n)], check=False))
+    return d
+
+
+def trip(cfg, reason, tr=None):
+    """Contain: stop spend apps, close the remote RPC ports, revoke listed macaroons. Latches."""
+    if os.path.exists(LATCH):
+        return
+    with open(LATCH, "w") as f:
+        f.write(f"{dt.datetime.now():%F %T} {reason}\n")
+    observe = cfg["contain"]["mode"] != "contain"
+    stopped, revoked, closed = [], [], []
+    if not observe:
+        for u in cfg["contain"]["spend_units"]:
+            if unit_active(u):
+                # runtime mask: survives restarts by watchdogs, cleared at reboot (the latch re-stops then)
+                subprocess.run(["systemctl", "mask", "--runtime", "--now", u], capture_output=True)
+                stopped.append(u)
+        for mid in cfg["contain"]["macaroon_ids"]:
+            try:
+                lncli(cfg, "deletemacaroonid", str(int(mid)))
+                revoked.append(str(mid))
+            except Exception as e:  # noqa: BLE001
+                log(f"deletemacaroonid {mid}: {e}")
+        closed = firewall.ports(cfg, close=True)[1] if firewall.backend(cfg) != "none" else []
+    log(f"TRIPPED: {reason}; stopped {stopped}, revoked {revoked}, closed {closed}")
+    ev = evidence(cfg, reason)
+    svc = "lnbits" if reason.startswith("LNbits") else "lnd"
+    shared = colony.outgoing(cfg, [dict(
+        rule="node-contained", severity="critical", service=svc, ip=None,
+        indicators=colony.version_indicators(svc), count=1, window=0, share="ask", block=False,
+        action="contained", detail=f"tripwire: {reason}")], tr=tr)
+    notify.owner(cfg, (
+        f"🚨 BURROWGUARD TRIPWIRE FIRED\n{reason}\n\n"
+        + ("Observe mode: nothing was stopped.\n" if observe else
+           f"Stopped: {', '.join(stopped) or 'none'}\n"
+           f"Closed ports to the outside: {', '.join(map(str, closed)) or 'none'}\n"
+           + (f"Revoked macaroon ids: {', '.join(revoked)}\n" if revoked else ""))
+        + f"lnd and bitcoind keep running. Evidence: {ev}\n"
+        "Investigate before re-arming: `rearm` here, or sudo burrowguard rearm.\n"
+        "Stopping lnd as well blocks every spend, but long lnd downtime makes peers force-close channels "
+        "and misses breaches: keep it short." + "".join("\n" + x for x in shared)),
+        key="trip-" + str(int(time.time())), tr=tr)
+
+
+def rearm(cfg):
+    """Owner confirmed: ack every payment so far, clear the latch, start the spend apps, reopen ports."""
+    pays = lncli(cfg, "listpayments", "--include_incomplete=false", "--creation_date_start",
+                 str(int(time.time()) - 48 * 3600), "--max_payments", "100000")["payments"]
+    save("acked.json", [p["payment_hash"] for p in pays if p["status"] == "SUCCEEDED"])
+    st = load("state.json", {})
+    st.pop("balance", None)
+    save("state.json", st)
+    if os.path.exists(LATCH):
+        os.remove(LATCH)
+    started = []
+    for u in cfg["contain"]["spend_units"]:
+        subprocess.run(["systemctl", "unmask", "--runtime", u], capture_output=True)
+        if subprocess.run(["systemctl", "is-enabled", "--quiet", u]).returncode == 0:
+            subprocess.run(["systemctl", "start", "--no-block", u], capture_output=True)
+            started.append(u)
+    if firewall.backend(cfg) != "none":
+        firewall.ports(cfg, close=False)
+    return started
+
+
+# ---------------------------------------------------------------- integrity
+def file_hashes(cfg, cache):
+    """sha256 of watched files. Re-hashes only when size, mtime, ctime or inode change (ctime cannot
+    be set back without root changing the clock), so big binaries in /usr/local/bin stay cheap."""
+    ig = cfg["integrity"]
+    paths = list(ig["files"])
+    for d in ig["dirs"]:  # recursive: catches unit drop-ins (*.service.d) and enable symlinks (*.wants)
+        for root, dirs, files in os.walk(d):
+            paths += [os.path.join(root, n) for n in files + [x for x in dirs if os.path.islink(os.path.join(root, x))]]
+    if ig["home_authorized_keys"] and os.path.isdir("/home"):
+        paths += [f"/home/{u}/.ssh/authorized_keys" for u in sorted(os.listdir("/home"))]
+    out, new_cache = {}, {}
+    for p in paths:
+        try:
+            if os.path.islink(p):
+                out[p] = "link:" + os.readlink(p)
+            elif os.path.isfile(p):
+                s = os.stat(p)
+                sig = f"{s.st_size}:{s.st_mtime_ns}:{s.st_ctime_ns}:{s.st_ino}"
+                if cache.get(p, [None])[0] == sig:
+                    out[p] = cache[p][1]
+                else:
+                    h = hashlib.sha256()
+                    with open(p, "rb") as f:
+                        for chunk in iter(lambda: f.read(1 << 20), b""):
+                            h.update(chunk)
+                    out[p] = h.hexdigest()
+                new_cache[p] = [sig, out[p]]
+        except OSError:
+            pass
+    cache.clear()
+    cache.update(new_cache)
+    return out
+
+
+def listeners():
+    out = set()
+    for line in run(["ss", "-Hltnp"], check=False).splitlines():
+        parts = line.split()
+        if len(parts) < 4:
+            continue
+        proc = re.search(r'\(\("([^"]+)"', line)
+        out.add(f"{parts[3]} {proc.group(1) if proc else '?'}")
+    return sorted(out)
+
+
+def exposed(cfg, socks):
+    """Sensitive ports bound to an address the internet could reach."""
+    bad = []
+    for s in socks:
+        addr, _, proc = s.partition(" ")
+        host, _, port = addr.rpartition(":")
+        host = host.strip("[]").split("%")[0]
+        if port.isdigit() and int(port) in cfg["detect"]["exposed_ports"]:
+            if host in ("*", "0.0.0.0", "::") or not detect._trusted(cfg, host):
+                bad.append(f"{port} ({proc}) on {host}")
+    return bad
+
+
+# ---------------------------------------------------------------- the run
+def run_once(cfg):
+    os.makedirs(STATE, mode=0o700, exist_ok=True)
+    now = int(time.time())
+    tr = Transport(cfg)
+    if os.path.exists(LATCH) and cfg["contain"]["mode"] == "contain":
+        for u in cfg["contain"]["spend_units"]:  # after a reboot the runtime masks are gone
+            if unit_active(u):
+                subprocess.run(["systemctl", "mask", "--runtime", "--now", u], capture_output=True)
+                log(f"latched: re-stopped {u}")
+    st = load("state.json", {})
+    alerts = []
+
+    if cfg["lnd"]["enabled"]:
+        ln = cfg["lnd"]
+        try:
+            out = net_outflow(cfg, now)
+            drop = balance_drop(st, balance_total(cfg), now)
+            st["last_net"], st["last_drop"] = out, drop
+            reason = None
+            if out[1] > ln["trip_net_1h"]:
+                reason = f"LN net outflow {out[1]:,} sats in 1h (limit {ln['trip_net_1h']:,})"
+            elif out[24] > ln["trip_net_24h"]:
+                reason = f"LN net outflow {out[24]:,} sats in 24h (limit {ln['trip_net_24h']:,})"
+            elif drop[1] > ln["trip_drop_1h"]:
+                reason = f"Node balance dropped {drop[1]:,} sats in 1h (limit {ln['trip_drop_1h']:,})"
+            elif drop[24] > ln["trip_drop_24h"]:
+                reason = f"Node balance dropped {drop[24]:,} sats in 24h (limit {ln['trip_drop_24h']:,})"
+            elif out["fees_1h"] > ln["trip_fees_1h"]:
+                reason = f"LN fees paid {out['fees_1h']:,} sats in 1h (limit {ln['trip_fees_1h']:,})"
+            if reason:
+                trip(cfg, reason, tr)
+
+            txs = lncli(cfg, "listchaintxns", "--start_height",
+                        str(int(lncli(cfg, "getinfo")["block_height"]) - 6), "--end_height", "-1")
+            seen = set(st.get("chain_seen", []))
+            for t in txs.get("transactions", []):
+                amt = int(t["amount"])
+                if t["tx_hash"] in seen or amt >= 0:
+                    continue
+                seen.add(t["tx_hash"])
+                if -amt >= ln["onchain_alert_sats"]:
+                    alerts.append(f"On-chain spend {-amt:,} sats, label '{redact(t.get('label', ''))[:40]}', "
+                                  f"tx {t['tx_hash'][:16]}. Was this you? (channel opens included)")
+            st["chain_seen"] = sorted(seen)[-500:]
+
+            ids = sorted(lncli(cfg, "listmacaroonids").get("root_key_ids", []))
+            if "macaroon_ids" in st and ids != st["macaroon_ids"]:
+                alerts.append(f"LND macaroon root key ids changed: {st['macaroon_ids']} -> {ids}. A macaroon "
+                              "with a new root key was baked or one was revoked (root key 0 bakes do not show).")
+            st["macaroon_ids"] = ids
+            st["lnd_errors"] = 0
+        except Exception as e:  # noqa: BLE001
+            st["lnd_errors"] = st.get("lnd_errors", 0) + 1
+            log(f"lnd check failed ({st['lnd_errors']}): {e}")
+            # Blind while lnd runs: someone may be flooding it to hide a drain. Contain.
+            if st["lnd_errors"] == ln["blind_trip_runs"] and unit_active("lnd"):
+                trip(cfg, f"Tripwire blind: lnd runs but cannot be read for {st['lnd_errors']} runs ({e})", tr)
+            if st["lnd_errors"] == 15:
+                alerts.append(f"Tripwire cannot read LND for 15 min: {e}")
+
+    if cfg["lnbits"]["enabled"]:
+        try:
+            reason, a = lnbits_check(cfg, now, st)
+            if reason:
+                trip(cfg, reason, tr)
+            alerts += a
+            st["lnbits_errors"] = 0
+        except Exception as e:  # noqa: BLE001
+            st["lnbits_errors"] = st.get("lnbits_errors", 0) + 1
+            log(f"lnbits check failed ({st['lnbits_errors']}): {type(e).__name__}")
+            if st["lnbits_errors"] == 15:
+                alerts.append(f"Tripwire cannot read the LNbits ledger for 15 min ({type(e).__name__}).")
+
+    hashes = file_hashes(cfg, st.setdefault("hash_cache", {}))
+    old = st.get("hashes") if st.get("hash_v") == 3 else None
+    st["hash_v"] = 3
+    if old is not None:
+        changed = sorted(p for p in set(old) | set(hashes) if old.get(p) != hashes.get(p))
+        if changed:
+            alerts.append("Watched files changed: " + ", ".join(changed[:15]))
+            st.setdefault("changes", []).append([now, changed[:15]])
+    st["hashes"] = hashes
+
+    socks = listeners()
+    if "ports" in st:
+        new = sorted(set(socks) - set(st["ports"]) - set(st.get("ports_seen", [])))
+        if new:
+            alerts.append("New listening sockets: " + "; ".join(new[:10]))
+            st.setdefault("changes", []).append([now, new[:10]])
+        st["ports_seen"] = sorted(set(st.get("ports_seen", [])) | set(socks))[-300:]
+    st["ports"] = socks
+    bad = exposed(cfg, socks)
+    if bad and bad != st.get("exposed"):
+        alerts.append("Sensitive ports reachable from outside: " + "; ".join(bad[:8]))
+    st["exposed"] = bad
+
+    findings = detect.Detector(cfg, st.setdefault("detect", {}), now).run(st.get("last_run", now - 120))
+    for f in findings:
+        if f["block"] and f["ip"] and cfg["detect"]["block_local"] and cfg["contain"]["mode"] == "contain":
+            ok, why = firewall.block(cfg, f["ip"], cfg["colony"]["block_ttl"], f["rule"], "local")
+            f["action"] = "blocked" if ok else "observed"
+            f["detail"] += " — blocked 24h" if ok else f" — not blocked: {why}"
+    if findings:
+        alerts += [f"[{f['severity']}] {f['detail']}" for f in findings]
+        alerts += colony.outgoing(cfg, findings, tr=tr)
+    for ip in firewall.expire(now):
+        log(f"block expired: {ip}")
+
+    st["changes"] = [c for c in st.get("changes", []) if c[0] > now - 7 * 86400]
+    st["last_run"] = now
+    save("state.json", st)
+    if alerts:
+        log("ALERT " + " | ".join(alerts))
+        notify.owner(cfg, "⚠️ burrowguard alert\n" + "\n".join(f"- {a}" for a in alerts) +
+                     ("" if os.path.exists(LATCH) else "\n\nSpend apps keep running."), tr=tr)

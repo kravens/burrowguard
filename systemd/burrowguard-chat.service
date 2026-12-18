@@ -1,0 +1,12 @@
+[Unit]
+Description=burrowguard chat: owner chat and colony listener over White Noise
+After=network-online.target
+
+[Service]
+ExecStart=/usr/local/sbin/burrowguard chat
+Restart=always
+RestartSec=10
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

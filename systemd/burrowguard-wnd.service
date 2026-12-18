@@ -1,0 +1,31 @@
+# Only for transport.backend = "wn" (MDK 0.24+). The wn-agent backend keeps its own service.
+[Unit]
+Description=White Noise daemon (wnd) for the burrowguard sentry account
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=burrowguard
+Group=burrowguard
+Environment=WN_SECRET_STORE=file
+ExecStart=/usr/local/bin/wnd --home /var/lib/burrowguard-wn --socket /var/lib/burrowguard-wn/dev/wnd.sock --discovery-relays wss://relay.eu.whitenoise.chat,wss://relay.us.whitenoise.chat --default-account-relays wss://relay.eu.whitenoise.chat,wss://relay.us.whitenoise.chat
+Restart=always
+RestartSec=10
+UMask=0077
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/var/lib/burrowguard-wn
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+RestrictSUIDSGID=yes
+LockPersonality=yes
+CapabilityBoundingSet=
+MemoryMax=512M
+
+[Install]
+WantedBy=multi-user.target

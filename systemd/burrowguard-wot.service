@@ -1,0 +1,10 @@
+[Unit]
+Description=burrowguard web of trust refresh (Nostr follow and vouch lists)
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/burrowguard wot
+TimeoutStartSec=10min
+Nice=10
+UMask=0077
