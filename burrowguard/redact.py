@@ -15,7 +15,7 @@ REDACTIONS = [
     (re.compile(r"\?[^\s\"']*"), "?<q>"),                      # all query strings (usr=, api-key=, k1=)
     (re.compile(r"\b(lnurl|lnbc|lntb|lnsb|lno|lni|nsec|nprofile|naddr)1[0-9a-z]{20,}", re.I), "<bech32>"),
     (re.compile(r"\beyJ[\w-]+\.[\w-]+\.[\w-]+"), "<jwt>"),
-    (re.compile(r"\b[0-9a-fA-F]{24,}\b"), "<hex>"),           # wallet ids/keys, user ids, macaroons
+    (re.compile(r"(?<![0-9a-fA-F])[0-9a-fA-F]{24,}(?![0-9a-fA-F])"), "<hex>"),  # ids, keys, macaroons (also w_<hex>)
     (re.compile(r"[A-Za-z0-9+/_-]{40,}={0,2}"), "<b64>"),
 ]
 
@@ -78,7 +78,7 @@ PUBLIC_FORBIDDEN = re.compile(
     r"\b[xyztuv]pub[1-9A-HJ-NP-Za-km-z]{20,}|"                                  # extended keys
     r"\b[a-z2-7]{56}\.onion\b|"                                                  # onion v3
     r"[\w.+-]+@[\w-]+\.[\w.]+|"                                                  # emails, lightning addresses
-    r"\b0[23][0-9a-fA-F]{64}\b|\b[0-9a-fA-F]{64}\b", re.I)                      # node pubkeys, txids
+    r"(?<![0-9a-f])(?:0[23])?[0-9a-f]{64}(?![0-9a-f])", re.I)                      # node pubkeys, txids
 
 
 def public_safe(text, private_terms=()):

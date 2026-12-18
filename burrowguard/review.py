@@ -11,7 +11,7 @@ from . import ai, colony, notify
 from .redact import INJECTION, clean_for_phone, dedupe, redact
 from .transport import Transport
 from .tripwire import LATCH, listeners, lncli
-from .util import STATE, load, log, run, save
+from .util import STATE, load, log, run, save, tail_lines
 
 DIGEST_MAX = 180_000
 NGINX_RX = re.compile(r'^(\S+) \S+ \S+ \[([^\]]+)\] "(\S+) (\S+)[^"]*" (\d{3}) \S+ "[^"]*" "([^"]*)"')
@@ -32,7 +32,7 @@ def since_24h(lines, fmt_rx, fmt):
 
 
 def read_tail(path, n=400_000):
-    return run(["tail", "-n", str(n), path], check=False).splitlines() if os.path.exists(path) else []
+    return tail_lines(path, n)
 
 
 def nginx_section(path):
@@ -88,7 +88,7 @@ def digest(cfg):
     sec += ["by source:"] + [f"  {v}x {k}" for k, v in srcs.most_common(10)]
     nd = cfg["detect"]["nginx_dir"]
     for name in sorted(os.listdir(nd)) if os.path.isdir(nd) else []:
-        if re.fullmatch(r"[\w-]*access[\w-]*\.log", name):
+        if re.fullmatch(r"[\w.-]*access[\w.-]*\.log", name):
             sec += nginx_section(os.path.join(nd, name))
         elif re.fullmatch(r"[\w-]*error[\w-]*\.log", name):
             lines = list(since_24h(read_tail(os.path.join(nd, name), 20000),
@@ -201,4 +201,6 @@ def review(cfg):
     for f in v["findings"][:8]:
         msg.append(f"- [{f['severity']}] {clean_for_phone(f['title'], 120)}: {clean_for_phone(f['evidence'], 300)}")
     log(f"verdict {v['verdict']}, {len(v['findings'])} findings, injection hits {hits}")
-    return notify.owner(cfg, "\n".join(msg + tail), key=f"daily-{dt.date.today()}", tr=tr)
+    tail_s = "\n".join(tail)  # the deterministic facts are never the part that gets cut
+    body = "\n".join(msg)[:3400 - len(tail_s)]
+    return notify.owner(cfg, body + "\n" + tail_s, key=f"daily-{dt.date.today()}", tr=tr)

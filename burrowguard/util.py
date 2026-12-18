@@ -4,6 +4,7 @@ import datetime as dt
 import fcntl
 import json
 import os
+import stat
 import pwd
 import subprocess
 
@@ -50,6 +51,36 @@ def save(name, obj):
     with open(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f:
         json.dump(obj, f)
     os.replace(tmp, path)
+
+
+def open_log(path):
+    """A log file opened for reading, or None. Refuses symlinks, FIFOs and devices: log directories
+    such as /var/log/nginx are writable by the service user, which must not hang or steer us."""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError:
+        return None
+    if not stat.S_ISREG(os.fstat(fd).st_mode):
+        os.close(fd)
+        return None
+    return os.fdopen(fd, "rb")
+
+
+def tail_lines(path, n, max_bytes=64 << 20):
+    """The last n lines of a regular file (at most max_bytes read)."""
+    f = open_log(path)
+    if not f:
+        return []
+    with f:
+        size = os.fstat(f.fileno()).st_size
+        f.seek(max(0, size - max_bytes))
+        data = f.read(max_bytes)
+    lines = data.split(b"\n")
+    if size > max_bytes:
+        lines = lines[1:]  # partial first line
+    if lines and lines[-1] == b"":
+        lines.pop()
+    return [l.decode(errors="replace") for l in lines[-n:]]
 
 
 @contextlib.contextmanager

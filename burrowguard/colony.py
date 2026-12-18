@@ -104,6 +104,7 @@ def incoming(cfg, ev, ids, tr, now=None):
     who = wot.owners(w, ev["sender"])
     c = cfg["colony"]
     note = blocked = None
+    blocked_note = ""
     with locked("colony.json", {}) as st:
         peer = st.setdefault("peers", {}).setdefault(ev["sender"], {"hour": [], "last": 0})
         peer["hour"] = [t for t in peer["hour"] if t > now - 3600]
@@ -111,18 +112,23 @@ def incoming(cfg, ev, ids, tr, now=None):
             return f"rate-limited whistle from {ev['sender'][:12]}"
         peer["hour"].append(now)
         peer["last"] = now
+        peer["owners"] = sorted(who)  # cleared on revocation, so silent_peers forgets it
         if not who:
             return f"ignored whistle from unvouched {ev['sender'][:12]}: {rec['r']}"
-        peer["owners"] = sorted(who)
         if rec["r"] == "heartbeat":
             return None
         ip = rec.get("ip")
-        if ip:
+        if ip and SEV[rec["s"]] >= SEV["medium"] and rec["r"] != "test":
             reps = st.setdefault("reports", {})
-            reps[ip] = [r for r in reps.get(ip, []) if r[0] > now - REPORT_WINDOW] + [[now, ev["sender"], sorted(who)]]
-            people = set().union(*(set(r[2]) for r in reps[ip]))
+            reps[ip] = [r for r in reps.get(ip, []) if r[0] > now - REPORT_WINDOW] + [[now, ev["sender"]]]
+            # Owners from the current graph: a revoked sentry's earlier reports stop counting.
+            sentries = {r[1] for r in reps[ip] if wot.owners(w, r[1])}
+            people = set().union(*(wot.owners(w, k) for k in sentries))
             recent = {k: v for k, v in st.get("blocked", {}).items() if v > now - c["block_ttl"]}
-            if c["accept_peer_blocks"] and len(people) >= c["peer_block_quorum"] and ip not in recent:
+            # Quorum is people, and the reports must come from at least two nodes: one sentry that
+            # two people vouch for is still one witness.
+            if (c["accept_peer_blocks"] and cfg["contain"]["mode"] == "contain" and len(sentries) >= 2
+                    and len(people) >= c["peer_block_quorum"] and ip not in recent):
                 blocked = (ip, len(people))
             for k in [k for k, v in reps.items() if all(r[0] <= now - REPORT_WINDOW for r in v)]:
                 del reps[k]
@@ -134,11 +140,14 @@ def incoming(cfg, ev, ids, tr, now=None):
                 note = rec
     if blocked:
         ok, why = firewall.block(cfg, blocked[0], c["block_ttl"], f"colony quorum {blocked[1]}", "colony")
+        if not ok:
+            blocked_note = f"Not blocked here: {why}. "
         if ok:
             with locked("colony.json", {}) as st:
                 st.setdefault("blocked", {})[blocked[0]] = int(now)
                 st["blocked"] = {k: v for k, v in st["blocked"].items() if v > now - c["block_ttl"]}
         log(f"colony quorum for {blocked[0]} ({blocked[1]} owners): {'blocked' if ok else why}")
+        blocked = blocked if ok else None
     if note:
         vouch = ", ".join(hex_npub(p)[:16] + "…" for p in sorted(who)[:2])
         local = load("versions.json", {}).get(rec["svc"])
@@ -148,8 +157,8 @@ def incoming(cfg, ev, ids, tr, now=None):
             + "".join(f"  {i}\n" for i in rec.get("ind", []))
             + f"Sentry vouched for by {vouch}.\n"
             + (f"You run {rec['svc']} {local}. " if local else "")
-            + (f"Blocked {blocked[0]} here for 24h (quorum {blocked[1]})." if blocked else
-               "Ask me to check, or `block <ip>`.")), tr=tr)
+            + (f"Blocked {blocked[0]} here for {c['block_ttl'] // 3600}h (quorum {blocked[1]})." if blocked else
+               blocked_note + "Ask me to check, or `block <ip>`.")), tr=tr)
     return f"whistle {rec['r']} from {ev['sender'][:12]} ({len(who)} owner(s))"
 
 

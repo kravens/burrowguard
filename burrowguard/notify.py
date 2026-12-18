@@ -24,5 +24,5 @@ def owner(cfg, text, key=None, tr=None):
         os.makedirs(STATE, mode=0o700, exist_ok=True)
         with open(os.path.join(STATE, "outbox.log"), "a") as f:
             f.write(f"--- {dt.datetime.now():%F %T}\n{text}\n")
-        subprocess.run(["logger", "-p", "auth.crit", "-t", "burrowguard", text[:800]])
+        subprocess.run(["logger", "-p", "auth.crit", "-t", "burrowguard", "--", text[:800]])
     return ok

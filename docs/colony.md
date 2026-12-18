@@ -46,7 +46,8 @@ unvouched sentry shows up in their `colony` summary as unvouched.
 ## What a colony member can and cannot do to your node
 
 - They can make your sentry tell you about attacks on services you run.
-- With at least `peer_block_quorum` distinct people agreeing within 6 h, they can make your firewall
+- With at least `peer_block_quorum` distinct people, on at least two different sentries, agreeing
+  within 6 h at medium severity or above, they can make your firewall
   refuse new inbound connections from a public IP for up to 7 days. Never your peers, your private
   networks or your `never_block` ranges, and never outbound traffic.
 - They cannot make your sentry run anything, reveal anything, change its settings, or trip it.

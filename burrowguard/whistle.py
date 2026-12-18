@@ -22,6 +22,7 @@ RULE_RX = re.compile(r"^[a-z0-9-]{3,40}$")
 ID_RX = re.compile(r"^[0-9a-f]{16}$")
 IND_RX = re.compile(r"^[\x20-\x7e]{3,120}$")
 MAX_SKEW = 3600
+NAT64 = ipaddress.ip_network("64:ff9b::/96")
 
 
 def global_ip(ip):
@@ -30,9 +31,14 @@ def global_ip(ip):
         a = ipaddress.ip_address(ip)
     except ValueError:
         return None
-    if isinstance(a, ipaddress.IPv6Address) and a.ipv4_mapped:
-        a = a.ipv4_mapped
-    return str(a) if a.is_global and not a.is_multicast else None
+    if isinstance(a, ipaddress.IPv6Address):
+        if a.scope_id is not None:  # "%zone" takes any text, and nft would parse it
+            return None
+        if a.ipv4_mapped:
+            a = a.ipv4_mapped
+        elif a in NAT64:
+            return None
+    return str(a) if a.is_global and not (a.is_multicast or a.is_reserved) else None
 
 
 def make(rule, severity, service, ip=None, indicators=(), count=1, window=0, action="observed",

@@ -85,6 +85,67 @@ RO_LNCLI = {"getinfo", "listchannels", "listpeers", "pendingchannels", "walletba
             "feereport", "fwdinghistory", "closedchannels", "getnetworkinfo", "version"}
 RO_BTC = {"getblockchaininfo", "getnetworkinfo", "getpeerinfo", "getmempoolinfo", "uptime"}
 RO_SYSTEMCTL = {"status", "show", "is-active", "is-enabled", "is-failed", "list-units", "list-timers", "--failed"}
+# Every argument is checked: these commands run as root (lncli/bitcoin-cli as lnd.user) with no approval,
+# and many tools have flags that write files, kill sockets or connect out (ss -K/-D, journalctl -D,
+# bitcoin-cli -rpcconnect, systemctl -H, du --files0-from).
+RO_NAME = re.compile(r"^[A-Za-z0-9@._:+=/-]{1,120}$")  # unit, jail, path or match: never starts with '-'
+RO_VALUE = re.compile(r"^[A-Za-z0-9 @._:+-]{1,40}$")
+RO_FLAGS = {"ss": re.compile(r"^-[Hltunpas46xwe]+$"), "df": re.compile(r"^-[hHTilk]+$"),
+            "free": re.compile(r"^-[hmgkbtw]+$"), "uptime": re.compile(r"^-[ps]+$"),
+            "ls": re.compile(r"^-[lahtrdSRi1]+$"), "stat": re.compile(r"^-L$"), "du": re.compile(r"^-[shxc]+$")}
+RO_SYSTEMCTL_FLAGS = {"--no-pager", "--all", "-a", "-l", "--full", "--failed", "--type=service", "--state=failed"}
+RO_JOURNAL_FLAGS = {"--no-pager", "-b", "-k", "-r", "--reverse", "-q", "--quiet", "-x", "--utc", "-o", "-e"}
+RO_JOURNAL_VALUED = {"-u", "--unit", "-n", "--lines", "--since", "-S", "--until", "-U", "-p", "--priority",
+                     "-g", "--grep", "-t", "--identifier", "-o", "--output"}
+RO_JOURNAL_OUTPUT = {"short", "short-iso", "short-precise", "short-monotonic", "cat", "json", "verbose"}
+
+
+def _ro_args(p, args):
+    """True if every argument after the command (and subcommand) is allowed."""
+    if p in ("ss", "df", "free", "uptime", "ls", "stat", "du"):
+        if p == "ss" and args[-2:-1] == ["state"] and args[-1] in ("established", "listening", "connected"):
+            args = args[:-2]
+        flags = [x for x in args if x.startswith("-")]
+        paths = [x for x in args if not x.startswith("-")]
+        if p in ("ss", "free", "uptime") and paths:
+            return False
+        return all(RO_FLAGS[p].match(x) for x in flags) and all(x.startswith("/") and RO_NAME.match(x)
+                                                                 and ".." not in x for x in paths)
+    if p == "systemctl":
+        return all(x in RO_SYSTEMCTL_FLAGS or (not x.startswith("-") and RO_NAME.match(x)) for x in args)
+    if p == "journalctl":
+        i = 0
+        while i < len(args):
+            x = args[i]
+            k, eq, v = x.partition("=")
+            if x.startswith("--") and eq and k in RO_JOURNAL_VALUED:
+                pass
+            elif x in RO_JOURNAL_VALUED and i + 1 < len(args):
+                i, v, k = i + 1, args[i + 1], x
+            elif x in RO_JOURNAL_FLAGS:
+                i += 1
+                continue
+            elif re.match(r"^-n\d{1,5}$", x):
+                i += 1
+                continue
+            elif not x.startswith("-") and re.match(r"^_?[A-Z_]{2,30}=[A-Za-z0-9@._:/-]{1,80}$", x):
+                i += 1
+                continue
+            else:
+                return False
+            if k in ("-o", "--output") and v not in RO_JOURNAL_OUTPUT:
+                return False
+            if not RO_VALUE.match(v) or (v.startswith("-") and not re.match(r"^-\d{1,4}[smhd]?$", v)):
+                return False
+            i += 1
+        return True
+    if p == "fail2ban-client":
+        return len(args) <= 1 and all(re.match(r"^[a-z0-9_-]{1,40}$", x) for x in args)
+    if p == "lncli":  # subcommand flags only; global flags such as --rpcserver go before the subcommand
+        return all((re.match(r"^--[a-z_]{1,30}(=[A-Za-z0-9_]{1,20})?$", x)
+                    and not re.match(r"^--(rpcserver|macaroon|tlscert|lnddir|network|chain|profile)", x))
+                   or re.match(r"^\d{1,12}$", x) for x in args)
+    return not args  # bitcoin-cli reads -options after the method too (-rpcconnect), so none at all
 
 
 def readonly_argv(cmd):
@@ -99,17 +160,13 @@ def readonly_argv(cmd):
     if not a:
         return None
     p, sub = a[0], (a[1] if len(a) > 1 else "")
-    short = "".join(x[1:] for x in a if x.startswith("-") and not x.startswith("--"))
-    ok = ((p == "systemctl" and sub in RO_SYSTEMCTL)
-          or (p == "journalctl" and "f" not in short and not any(
-              x.startswith(("--follow", "--vacuum", "--rotate", "--flush", "--sync", "--relinquish",
-                            "--smart", "--setup", "--update", "--output-fields", "--file", "--directory",
-                            "--root", "--image")) for x in a))
-          or p in ("ss", "df", "free", "uptime", "ls", "stat", "du")
+    ok = ((p == "systemctl" and sub in RO_SYSTEMCTL and _ro_args(p, a[2:]))
+          or (p == "journalctl" and _ro_args(p, a[1:]))
+          or (p in RO_FLAGS and _ro_args(p, a[1:]))
           or (p == "ufw" and a[1:] in (["status"], ["status", "verbose"], ["status", "numbered"]))
-          or (p == "fail2ban-client" and sub == "status")
-          or (p == "lncli" and sub in RO_LNCLI)
-          or (p == "bitcoin-cli" and sub in RO_BTC))
+          or (p == "fail2ban-client" and sub == "status" and _ro_args(p, a[2:]))
+          or (p == "lncli" and sub in RO_LNCLI and _ro_args(p, a[2:]))
+          or (p == "bitcoin-cli" and sub in RO_BTC and _ro_args(p, a[2:])))
     return a if ok else None
 
 
@@ -207,8 +264,10 @@ class Owner:
         if cmd == "share" and args:
             return colony.share(self.cfg, args[0].lower(), self.tr)
         if cmd == "contain":
+            if os.path.exists(tripwire.LATCH):
+                return "Already tripped."
             tripwire.trip(self.cfg, "owner asked to contain", self.tr)
-            return "Contained." if os.path.exists(tripwire.LATCH) else "Already tripped."
+            return "Contained."
         if cmd == "rearm":
             if args and self.rearm_code and args[0] == self.rearm_code[0] and time.time() < self.rearm_code[1]:
                 self.rearm_code = None
@@ -289,10 +348,12 @@ class Owner:
                         "\n".join(CONTROL_CHARS.sub("", c)[:300] for c in refused))
             code = secrets.token_hex(3)
             self.pending = {"code": code, "cmds": cmds, "exp": time.time() + APPROVE_TTL, "goal": goal}
-            # The commands are shown whole and unaltered: what the owner approves is what runs.
-            return (clean_for_phone(reply, 1500) + "\n\n⚠️ Wants to run as " + a["user"] + ":\n" +
-                    "\n".join(f"{i + 1}. {c}" for i, c in enumerate(cmds)) +
-                    f"\n\nReply 'yes {code}' to run, 'no' to cancel.")
+            # The commands are shown whole and unaltered: what the owner approves is what runs. The
+            # reply gets what is left of the 3500-char message, so truncation never reaches them.
+            block = ("\n\n⚠️ Wants to run as " + a["user"] + ":\n" +
+                     "\n".join(f"{i + 1}. {c}" for i, c in enumerate(cmds)) +
+                     f"\n\nReply 'yes {code}' to run, 'no' to cancel.")
+            return clean_for_phone(reply, max(200, min(1500, 3400 - len(block)))) + block
         return clean_for_phone(reply, 2000) + "\n(paused after 5 automatic steps; say 'go on' to continue)"
 
     def converse(self, text):
@@ -351,6 +412,7 @@ class Router:
     def __init__(self, cfg, tr):
         self.cfg, self.tr = cfg, tr
         self.ids = tr.ids()
+        self.base_colonies = set(self.ids["colony_groups"]) - set(load("colonies.json", []))  # from config
         self.owner_hex = npub_hex(cfg["node"]["owner_npub"])
         self.owner = Owner(cfg, tr)
         self.groups = {}  # group -> (messages, last time)
@@ -374,7 +436,9 @@ class Router:
         del self.seen[:-1000]
         n, _ = self.groups.get(ev["group"], (0, 0))
         self.groups[ev["group"]] = (n + 1, time.time())
-        self.ids = self.tr.ids()  # colonies joined from the owner chat take effect at once
+        # Colonies joined from the owner chat take effect at once (read in-process: no fork per message).
+        self.ids["colony_groups"] = sorted(self.base_colonies | {
+            g for g in load("colonies.json", []) if g != self.ids["owner_group"]})
         if ev["group"] in self.ids["colony_groups"]:
             line = colony.incoming(self.cfg, ev, self.ids, self.tr)
             if line:
@@ -398,7 +462,11 @@ def main(cfg):
         try:
             reply = r.handle(ev)
         except Exception as e:  # noqa: BLE001
-            reply = f"error: {e}"
+            # Only the owner hears about errors; a colony message must not reach the owner chat this way.
+            mine = ev.get("group") == r.ids["owner_group"] and ev.get("sender") == r.owner_hex
+            reply = f"error: {e}" if mine else None
+            if not mine:
+                log(f"colony message error: {type(e).__name__}: {e}")
         if reply:
             log(f"chat reply ({len(reply)} chars)")
             notify.owner(cfg, reply, key="chat-" + hashlib.sha256(str(ev.get("id")).encode()).hexdigest()[:24], tr=tr)

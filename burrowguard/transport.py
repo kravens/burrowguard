@@ -52,7 +52,8 @@ class Transport:
         """Run op as the transport user. The timeout keeps the tripwire inside its systemd limit."""
         if not self._as_user():
             return getattr(self, "do_" + op)(**kw)
-        p = subprocess.run(as_user(self.user, [SELF, "_transport", op]), input=json.dumps(kw),
+        # The [transport] section goes over stdin: the transport user cannot read /etc/burrowguard.
+        p = subprocess.run(as_user(self.user, [SELF, "_transport", op]), input=json.dumps({"t": self.t, "kw": kw}),
                            capture_output=True, text=True, timeout=timeout)
         if p.returncode:
             raise Error(f"{op}: {p.stderr.strip()[-300:]}")
@@ -86,7 +87,9 @@ class Transport:
             yield from self.do_events()
             return
         p = subprocess.Popen(as_user(self.user, [SELF, "_transport", "events"]), stdout=subprocess.PIPE,
-                             stdin=subprocess.DEVNULL, text=True)
+                             stdin=subprocess.PIPE, text=True)
+        p.stdin.write(json.dumps({"t": self.t, "kw": {}}))
+        p.stdin.close()
         for line in p.stdout:
             try:
                 yield json.loads(line)
@@ -131,7 +134,7 @@ class Transport:
         if self.t["backend"] != "wn-agent":
             return {"added": 0, "removed": 0, "skipped": "backend has no invite allowlist"}
         have = self._req({"type": "allowlist_list", "account_id_hex": acct})
-        cur = {w.lower() for w in _hexes(have)}
+        cur = {w.lower() for w in _hexes(have)} - {acct}  # the reply also names our own account
         want = {w.lower() for w in want}
         for w in sorted(want - cur):
             self._req({"type": "allowlist_add", "account_id_hex": acct, "welcomer_account_id_hex": w})
@@ -248,14 +251,13 @@ def _wn_message(line, acct):
 
 def main(op):
     """`burrowguard _transport <op>`: the user side of Transport.call (JSON in, JSON out)."""
-    from . import config
-    tr = Transport(config.load())
+    if op not in ("ids", "send", "direct", "allowlist", "group_create", "events"):
+        sys.exit(f"unknown transport op {op}")
+    req = json.loads(sys.stdin.read() or "{}")
+    tr = Transport({"transport": req["t"]})
     tr.user = ""  # we are the transport user now
     if op == "events":
         for ev in tr.do_events():
             print(json.dumps(ev), flush=True)
         return
-    if op not in ("ids", "send", "direct", "allowlist", "group_create"):
-        sys.exit(f"unknown transport op {op}")
-    kw = json.loads(sys.stdin.read() or "{}")
-    print(json.dumps(getattr(tr, "do_" + op)(**kw)))
+    print(json.dumps(getattr(tr, "do_" + op)(**req.get("kw", {}))))

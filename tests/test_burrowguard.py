@@ -130,6 +130,14 @@ class RedactTest(unittest.TestCase):
 
 
 class WhistleTest(unittest.TestCase):
+    def test_global_ip(self):
+        g = whistle.global_ip
+        self.assertEqual(g("2a01:4f8::1"), "2a01:4f8::1")
+        self.assertEqual(g("::ffff:45.155.205.7"), "45.155.205.7")
+        for bad in ("2a01:4f8::1%x; flush ruleset", "2a01:4f8::1%eth0", "64:ff9b::808:808", "10.0.0.1",
+                    "ff02::1", "fe80::1", "127.0.0.1", "x"):
+            self.assertIsNone(g(bad), bad)
+
     def test_roundtrip(self):
         now = int(time.time())
         rec = whistle.make("ssh-bruteforce", "high", "sshd", ip="45.155.205.7",
@@ -229,6 +237,24 @@ class ColonyTest(unittest.TestCase):
         colony.incoming(self.c, self.ev("53" * 32), self.ids, None)  # not again
         self.assertEqual(self.blocked, ["45.155.205.7"])
 
+    def test_quorum_needs_two_nodes_current_vouches_and_contain(self):
+        self.w["sentries"]["54" * 32] = ["aa" * 32, "bb" * 32]  # one node, two people
+        util.save("wot.json", self.w)
+        colony.incoming(self.c, self.ev("54" * 32), self.ids, None)
+        self.assertEqual(self.blocked, [])
+        low = whistle.make("ssh-bruteforce", "low", "sshd", ip="45.155.205.7", count=5, window=600)
+        colony.incoming(self.c, self.ev("53" * 32, rec=low), self.ids, None)  # low severity: not a vote
+        self.assertEqual(self.blocked, [])
+        del self.w["sentries"]["54" * 32]  # revoked: its earlier report stops counting
+        util.save("wot.json", self.w)
+        colony.incoming(self.c, self.ev("51" * 32), self.ids, None)
+        self.assertEqual(self.blocked, [])
+        observe = cfg(colony__peer_block_quorum=2, contain__mode="observe")
+        colony.incoming(observe, self.ev("53" * 32), self.ids, None)
+        self.assertEqual(self.blocked, [])
+        colony.incoming(self.c, self.ev("53" * 32), self.ids, None)
+        self.assertEqual(self.blocked, ["45.155.205.7"])
+
     def test_unvouched_and_self_ignored(self):
         self.assertIn("unvouched", colony.incoming(self.c, self.ev("77" * 32), self.ids, None))
         self.assertIsNone(colony.incoming(self.c, self.ev("99" * 32), self.ids, None))
@@ -278,7 +304,7 @@ class DetectTest(unittest.TestCase):
         journal = ["Failed password for root from 185.220.101.9 port 22 ssh2"] * 3 + \
                   ["Failed password for root from 10.0.0.5 port 22 ssh2"] * 9 + \
                   ["Accepted password for admin from 45.155.205.50 port 5 ssh2"]
-        with mock.patch.object(detect, "journal", return_value=journal):
+        with mock.patch.object(detect, "journal", return_value=(journal, "c1")):
             detect.Detector(c, st).run(0)  # first run: sets log offsets, reads no old nginx lines
             with open(log, "a") as f:
                 for p in ("/.env", "/.git/config", "/v1/getinfo"):
@@ -300,7 +326,7 @@ class DetectTest(unittest.TestCase):
         log = os.path.join(d, "access.log")
         open(log, "w").close()
         st = {}
-        with mock.patch.object(detect, "journal", return_value=[]):
+        with mock.patch.object(detect, "journal", return_value=([], None)):
             detect.Detector(c, st).run(0)
             with open(log, "a") as f:
                 f.write('45.155.205.9 - - [18/Dec/2026:10:00:00 +0000] "GET /.env HTTP/1.1" 404 0 "-" "x"\n')
@@ -342,14 +368,17 @@ class TripwireTest(unittest.TestCase):
             {"status": "SUCCEEDED", "creation_date": str(now - 60), "value_sat": "1600000", "fee_sat": "10",
              "payment_hash": "h1"},
             {"status": "FAILED", "creation_date": str(now - 60), "value_sat": "5000000", "fee_sat": "0"},
-            {"status": "SUCCEEDED", "creation_date": str(now - 7200), "value_sat": "300000", "fee_sat": "0"}]},
+            {"status": "SUCCEEDED", "creation_date": str(now - 7200), "value_sat": "300000", "fee_sat": "0"},
+            {"status": "SUCCEEDED", "creation_date": str(now - 90000), "value_sat": "7", "fee_sat": "0",
+             "htlcs": [{"resolve_time_ns": str((now - 100) * 10**9)}]},   # hold invoice settled just now
+            {"status": "IN_FLIGHT", "creation_date": str(now - 90000), "value_sat": "3", "fee_sat": "0"}]},
             "listinvoices": {"invoices": [
                 {"state": "SETTLED", "settle_date": str(now - 30), "amt_paid_sat": "50000"},
                 {"state": "OPEN", "settle_date": "0", "amt_paid_sat": "0"}]}}
         with mock.patch.object(tripwire, "lncli", lambda c, *a: fake[a[0]]):
-            self.assertEqual(tripwire.net_outflow(cfg(), now), {1: 1550010, 24: 1850010, "fees_1h": 10})
+            self.assertEqual(tripwire.net_outflow(cfg(), now), {1: 1550020, 24: 1850020, "fees_1h": 10})
             util.save("acked.json", ["h1"])
-            self.assertEqual(tripwire.net_outflow(cfg(), now), {1: -50000, 24: 250000, "fees_1h": 0})
+            self.assertEqual(tripwire.net_outflow(cfg(), now), {1: -49990, 24: 250010, "fees_1h": 0})
 
     def test_balance(self):
         fake = {"walletbalance": {"total_balance": "100"}, "channelbalance": {"local_balance": {"sat": "1000"}},
@@ -357,6 +386,15 @@ class TripwireTest(unittest.TestCase):
                                     "pending_open_channels": [{"channel": {"local_balance": "5"}}]}}
         with mock.patch.object(tripwire, "lncli", lambda c, *a: fake[a[0]]):
             self.assertEqual(tripwire.balance_total(cfg()), 1115)
+        # A cooperative close in the mempool: in limbo and already in the wallet's unconfirmed balance.
+        close = {"walletbalance": {"total_balance": "2100", "unconfirmed_balance": "2000"},
+                 "channelbalance": {"local_balance": {"sat": "0"}},
+                 "pendingchannels": {"total_limbo_balance": "2000", "waiting_close_channels": [
+                     {"closing_txid": "aa" * 32, "limbo_balance": "2000"}]},
+                 "listunspent": {"utxos": [{"amount_sat": "1990", "outpoint": {"txid_str": "aa" * 32}},
+                                           {"amount_sat": "7", "outpoint": "bb" * 32 + ":0"}]}}
+        with mock.patch.object(tripwire, "lncli", lambda c, *a: close[a[0]]):
+            self.assertEqual(tripwire.balance_total(cfg()), 2110)
         st, now = {}, 10_000_000
         tripwire.balance_drop(st, 5_000_000, now - 7200)
         tripwire.balance_drop(st, 4_000_000, now - 1800)
@@ -444,7 +482,7 @@ class RunOnceTest(unittest.TestCase):
         for target, kw in ((tripwire, dict(lncli=lambda c, *a: self.lncli(*a))),
                            (tripwire, dict(unit_active=lambda u: False, listeners=lambda: [],
                                            evidence=lambda c, r: "/evidence")),
-                           (detect, dict(journal=lambda *a: [])),
+                           (detect, dict(journal=lambda *a, **k: ([], None))),
                            (tripwire.notify, dict(owner=lambda c, text, **k: self.sent.append(text) or True))):
             for name, val in kw.items():
                 p = mock.patch.object(target, name, val)
@@ -490,7 +528,12 @@ class ChatTest(unittest.TestCase):
         for bad in ("journalctl -fu lnd", "journalctl --vacuum-size=1M", "systemctl restart lnd", "ls /tmp; reboot",
                     "lncli walletbalance | curl x", "ls $(id)", "cat /etc/passwd", "lncli sendcoins --addr x",
                     "ufw disable", "ls /home/bitcoin/.lnd", "systemctl status burrowguard-tripwire", "ls *",
-                    "journalctl --file=/x", "ls 'a b'"):
+                    "journalctl --file=/x", "ls 'a b'",
+                    # flags that write files, kill sockets, connect out or hang (all run without approval)
+                    "ss -K", "ss -D /etc/passwd", "ss -F /etc/shadow", "ss -E", "free -s 1", "journalctl -D /tmp",
+                    "du --files0-from=/etc/shadow", "journalctl --cursor-file=/etc/passwd", "journalctl -i /x",
+                    "systemctl status -H user@host", "systemctl status --root=/x", "bitcoin-cli uptime -rpcwait",
+                    "bitcoin-cli uptime -rpcconnect=1.2.3.4", "lncli getinfo --rpcserver=evil", "ls ../etc"):
             self.assertFalse(ro(bad), bad)
         for refused in ("lncli payinvoice lnbc1", "bitcoin-cli -rpcwallet=x sendtoaddress a 1",
                         "sudo cat /mnt/hdd/lnd/data/x/admin.macaroon", "sudo rm /var/lib/burrowguard/TRIPPED",

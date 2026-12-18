@@ -101,7 +101,9 @@ txids, the owner's private terms) is dropped whole, not rewritten. SSH logins ne
 
 A peer whistle is data and never runs anything. Its only automatic effect is a firewall block of a
 public IP, when sentries of `peer_block_quorum` (default 2) distinct owners reported that IP within
-6 hours. A block refuses new inbound connections only; replies to connections this node opens still
+6 hours, from at least two different sentries (one node that two people vouch for is one witness),
+at medium severity or above, and only in `contain` mode. Owners are looked up in the current trust
+graph when the quorum is counted, so a revoked sentry's earlier reports stop counting. A block refuses new inbound connections only; replies to connections this node opens still
 pass, so a blocked Lightning peer, relay or Tor guard stays reachable and no channel is lost. Never
 blocked: private, loopback, link-local, CGNAT/Tailscale and reserved ranges, `never_block`, and any
 address this node has an established connection with. Blocks expire (24 h default, 7 days max).
@@ -117,7 +119,9 @@ than 48 hours (a relay or an attacker may be muting them).
 Claude Code runs headless with no tools. It reads redacted data between random untrusted markers
 and returns JSON against a schema; its words go only to the owner chat. A deterministic
 prompt-injection detector overrides a "clean" verdict. Peer whistles are never given to the AI as
-instructions. In the owner chat Claude runs an allowlist of read-only commands itself. Anything else
+instructions. In the owner chat Claude runs an allowlist of read-only commands itself; every argument
+of those is checked against a per-command allowlist, because flags such as `ss -K`, `journalctl -D`
+or `bitcoin-cli -rpcconnect` would write files, kill connections or send credentials out. Anything else
 is a fixed verb the owner sends (`block`, `unblock`, `contain`, `rearm`, `share`), unless the owner
 turns on `ai.approved_shell`: then Claude may propose commands that are shown whole (refused if long
 or containing a URL) and run only after `yes <code>`. The spend/secret refusal list is a speed bump,
@@ -126,7 +130,8 @@ not a boundary; the approval code is the boundary.
 ## Transport
 
 The sentry's account and its MLS state live in their own home, owned by an unprivileged user. Root
-never touches the socket: it re-runs `burrowguard _transport <op>` as that user.
+never touches the socket: it re-runs `burrowguard _transport <op>` as that user and hands it the
+`[transport]` section on stdin (the transport user cannot read `/etc/burrowguard`).
 
 - `wn-agent`: MDK 0.19 agent connector control socket (`marmot.agent-control.v2`).
 - `wn`: MDK 0.24+ `wn` CLI and its `wnd` daemon.

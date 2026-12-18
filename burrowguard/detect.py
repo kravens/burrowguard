@@ -20,7 +20,7 @@ import time
 from collections import defaultdict
 
 from .redact import redact
-from .util import run
+from .util import open_log, run
 
 WINDOW = 600
 COOLDOWN = 6 * 3600
@@ -57,32 +57,44 @@ def _trusted(cfg, ip):
 
 def read_new(path, st, key, max_bytes=8 << 20):
     """Lines appended to path since the last call (follows rotation by inode). First call reads nothing."""
-    try:
-        s = os.stat(path)
-    except OSError:
+    f = open_log(path)
+    if not f:
         return []
-    ino, off = st.get(key, (None, None))
-    if off is None:
-        st[key] = (s.st_ino, s.st_size)
-        return []
-    if ino != s.st_ino or s.st_size < off:
-        off = 0
-    if s.st_size - off > max_bytes:
-        off = s.st_size - max_bytes
-    with open(path, "rb") as f:
+    with f:
+        s = os.fstat(f.fileno())  # the file we read, not whatever the path names a moment later
+        ino, off = st.get(key, (None, None))
+        if off is None:
+            st[key] = (s.st_ino, s.st_size)
+            return []
+        if ino != s.st_ino or s.st_size < off:
+            off = 0
+        skip = s.st_size - off > max_bytes
+        if skip:
+            off = s.st_size - max_bytes
         f.seek(off)
         data = f.read(s.st_size - off)
     end = data.rfind(b"\n") + 1
     st[key] = (s.st_ino, off + end)
-    return data[:end].decode(errors="replace").splitlines()
+    data = data[:end]
+    if skip:
+        data = data[data.find(b"\n") + 1:]  # we started mid-line
+    return [l.decode(errors="replace") for l in data.split(b"\n")[:-1]]
 
 
-def journal(since, *args):
+def journal(since, *args, cursor=None):
+    """(lines, cursor). After a cursor the read is exact; --since @t overlaps the previous run."""
+    where = [f"--after-cursor={cursor}"] if cursor else ["--since", f"@{int(since)}"]
     try:
-        return run(["journalctl", "-q", "--no-pager", "-o", "cat", "--since", f"@{int(since)}", *args],
-                   check=False, timeout=30).splitlines()
-    except subprocess.SubprocessError:
-        return []
+        p = subprocess.run(["journalctl", "-q", "--no-pager", "-o", "cat", "--show-cursor", *where, *args],
+                           capture_output=True, text=True, timeout=30, stdin=subprocess.DEVNULL)
+    except (OSError, subprocess.SubprocessError):
+        return [], cursor
+    if p.returncode and cursor:  # cursor vacuumed away: fall back to time once
+        return journal(since, *args)
+    lines = p.stdout.splitlines()
+    if lines and lines[-1].startswith("-- cursor: "):
+        return lines[:-1], lines[-1][len("-- cursor: "):]
+    return lines, cursor
 
 
 class Detector:
@@ -105,7 +117,9 @@ class Detector:
     # sources
     def ssh(self, since):
         known = self.st.setdefault("ssh_keys", [])
-        for line in journal(since, "_COMM=sshd", "_COMM=sshd-session", "_UID=0"):
+        lines, self.st["ssh_cursor"] = journal(since, "_COMM=sshd", "_COMM=sshd-session", "_UID=0",
+                                               cursor=self.st.get("ssh_cursor"))
+        for line in lines:
             m = SSH_OK.search(line)
             if m:
                 how, user, ip, fp = m.groups()
@@ -129,13 +143,13 @@ class Detector:
         mode = self.d["nginx_client_ip"]
         if mode != "auto":
             return mode == "proxy"
-        return bool(run(["grep", "-rlE", r"^\s*(set_real_ip_from|real_ip_header)", "/etc/nginx"],
+        return bool(run(["grep", "-RlE", r"^\s*(set_real_ip_from|real_ip_header)", "/etc/nginx"],
                         check=False).strip())
 
     def nginx(self):
         d = self.d["nginx_dir"]
         try:
-            names = sorted(n for n in os.listdir(d) if re.fullmatch(r"[\w.-]*access[\w-]*\.log", n))
+            names = sorted(n for n in os.listdir(d) if re.fullmatch(r"[\w.-]*access[\w.-]*\.log", n))
         except OSError:
             return
         for n in names:
@@ -145,7 +159,8 @@ class Detector:
                     continue
                 ip, method, path, status, ua = m.groups()
                 bare = path.split("?", 1)[0]
-                if method not in ("GET", "HEAD", "OPTIONS") and status.startswith("2") and ADMIN.search(bare):
+                if (method not in ("GET", "HEAD", "OPTIONS") and status.startswith("2") and ADMIN.search(bare)
+                        and self._once(f"admin-write|{bare[:100]}", 3600)):
                     self.findings.append(dict(
                         rule="admin-write", severity="medium", service="nginx", ip=None, indicators=[],
                         count=1, window=0, share="never", block=False,
@@ -157,13 +172,23 @@ class Detector:
                 elif PROBE.search(path) or SCANNER_UA.search(ua):
                     ind = f"path:{bare[:100]}" if PROBE.search(path) else f"ua:{ua[:80]}"
                     self.add("web-exploit-probe", ip, ind)
-                    if status.startswith("2") and PROBE.search(path):
+                    # Success needs the probe in the path: a query string on any 200 page is free to send.
+                    if (status.startswith("2") and PROBE.search(bare)
+                            and self._once(f"web-exploit-success|{bare[:100]}", COOLDOWN)):
                         self.findings.append(dict(
                             rule="web-exploit-success", severity="critical", service="nginx", ip=ip,
                             indicators=[f"path:{bare[:100]}"], count=1, window=0, share="ask", block=True,
                             detail=f"{status} for exploit-looking {method} {redact(bare)[:120]} from {ip} ({n})"))
                 if method not in ("GET", "HEAD", "OPTIONS") and "/api/" in bare and status.startswith("2"):
                     self.add("api-write-burst", ip, f"method:{method}")
+
+    def _once(self, key, ttl):
+        """True the first time key is seen within ttl seconds (findings that bypass evaluate)."""
+        cool = self.st.setdefault("cooldown", {})
+        if cool.get(key, 0) > self.now:
+            return False
+        cool[key] = self.now + ttl
+        return True
 
     def bitcoind(self):
         for line in read_new(self.d["bitcoind_log"], self.st.setdefault("offsets", {}), "bitcoind"):

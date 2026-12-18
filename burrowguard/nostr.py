@@ -157,7 +157,7 @@ class _WS:
         key = base64.b64encode(os.urandom(16)).decode()
         s.sendall((f"GET {u.path or '/'} HTTP/1.1\r\nHost: {u.hostname}\r\nUpgrade: websocket\r\n"
                    f"Connection: Upgrade\r\nSec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\n\r\n").encode())
-        self.s, self.buf = s, b""
+        self.s, self.buf, self.deadline = s, b"", None
         head = self._until(b"\r\n\r\n")
         want = base64.b64encode(hashlib.sha1((key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").encode()).digest())
         if b" 101 " not in head.split(b"\r\n", 1)[0] or want not in head:
@@ -165,6 +165,11 @@ class _WS:
 
     def _read(self, n):
         while len(self.buf) < n:
+            if self.deadline is not None:
+                left = self.deadline - time.monotonic()
+                if left <= 0:
+                    raise socket.timeout("relay too slow")
+                self.s.settimeout(left)
             chunk = self.s.recv(65536)
             if not chunk:
                 raise OSError("relay closed")
@@ -209,7 +214,7 @@ class _WS:
             if op == 8:
                 raise OSError("relay closed")
             if op == 9:
-                self.send(data, opcode=10)
+                self.send(data[:125], opcode=10)
                 continue
             if op == 10:
                 continue
@@ -224,9 +229,12 @@ class _WS:
             pass
 
 
-def query(relays, filt, timeout=15, limit_events=5000):
-    """Ask each relay for filt; return valid events, newest per (pubkey, kind) for replaceable kinds."""
+def query(relays, filt, timeout=15, limit_events=5000, stats=None):
+    """Ask each relay for filt; return valid events, newest per (pubkey, kind) for replaceable kinds.
+
+    stats["answered"] counts the relays that finished with EOSE."""
     best = {}
+    want_d = filt.get("#d")
     for url in relays:
         deadline = time.monotonic() + timeout
         try:
@@ -235,15 +243,21 @@ def query(relays, filt, timeout=15, limit_events=5000):
             continue
         try:
             sub = os.urandom(6).hex()
+            ws.deadline = deadline  # a relay dribbling pings or fragments cannot hold us past it
             ws.send(json.dumps(["REQ", sub, filt]))
             n = 0
             while time.monotonic() < deadline and n < limit_events:
-                ws.s.settimeout(max(0.5, deadline - time.monotonic()))
                 try:
                     msg = json.loads(ws.recv())
                 except ValueError:
                     continue
-                if msg[:2] == ["EOSE", sub] or msg[:1] == ["CLOSED"]:
+                if not isinstance(msg, list):
+                    continue
+                if msg[:2] == ["EOSE", sub]:
+                    if stats is not None:
+                        stats["answered"] = stats.get("answered", 0) + 1
+                    break
+                if msg[:1] == ["CLOSED"]:
                     break
                 if msg[:2] != ["EVENT", sub] or len(msg) < 3 or not isinstance(msg[2], dict):
                     continue
@@ -252,8 +266,14 @@ def query(relays, filt, timeout=15, limit_events=5000):
                     continue
                 if "authors" in filt and ev.get("pubkey") not in filt["authors"]:
                     continue
+                if type(ev.get("created_at")) is not int:
+                    continue
+                # A relay that ignores #d must not let another list of the same kind shadow this one.
+                if want_d and not any(isinstance(t, list) and t[:1] == ["d"] and t[1:2] == want_d[:1]
+                                      for t in ev.get("tags", [])):
+                    continue
                 k = (ev.get("pubkey"), ev.get("kind"))
-                if k in best and best[k]["created_at"] >= ev.get("created_at", 0):
+                if k in best and best[k]["created_at"] >= ev["created_at"]:
                     continue
                 if event_valid(ev):
                     best[k] = ev
@@ -277,14 +297,20 @@ def follows(ev):
 
 
 def latest(relays, authors, kind, d=None, timeout=20):
-    """{author: newest valid event} of a replaceable kind (with d tag d for addressable kinds)."""
+    """{author: newest valid event} of a replaceable kind (with d tag d for addressable kinds).
+
+    Raises if no relay answered a batch: "nothing found" must not look like "nobody has a list"."""
     out = {}
     authors = sorted(set(authors))
     for i in range(0, len(authors), 100):
         filt = {"kinds": [kind], "authors": authors[i:i + 100]}
         if d is not None:
             filt["#d"] = [d]
-        for ev in query(relays, filt, timeout=timeout):
+        stats = {}
+        evs = query(relays, filt, timeout=timeout, stats=stats)
+        if not stats.get("answered"):
+            raise RuntimeError(f"no relay answered (kind {kind})")
+        for ev in evs:
             if d is not None and ["d", d] not in [t[:2] for t in ev.get("tags", []) if isinstance(t, list)]:
                 continue
             out[ev["pubkey"]] = ev

@@ -35,7 +35,7 @@ def connected_peers():
     for line in run(["ss", "-Htn", "state", "established"], check=False).splitlines():
         parts = line.split()
         if len(parts) >= 4:
-            addr = parts[-1].rsplit(":", 1)[0].strip("[]")
+            addr = parts[-1].rsplit(":", 1)[0].strip("[]").split("%", 1)[0]
             out.add(global_ip(addr) or addr)
     return out
 
@@ -58,9 +58,12 @@ def why_not(cfg, ip, peers=None):
 
 
 def _ufw_first(rule):
-    """Insert a ufw rule first; `insert 1` fails on an empty ruleset, then append."""
-    if subprocess.run(["ufw", "insert", "1", *rule], capture_output=True).returncode:
-        run(["ufw", *rule], check=False)
+    """Put a ufw rule ahead of the allows. `prepend` (ufw 0.36+) also works for IPv6, where `insert 1`
+    is refused once IPv4 rules exist; `insert 1` fails on an empty ruleset, where appending is first."""
+    for cmd in (["ufw", "prepend", *rule], ["ufw", "insert", "1", *rule]):
+        if not subprocess.run(cmd, capture_output=True).returncode:
+            return
+    run(["ufw", *rule], check=False)
 
 
 def _apply(fw, ip, on):
@@ -104,6 +107,7 @@ def block(cfg, ip, ttl, reason, source):
 
 
 def unblock(ip):
+    ip = global_ip(ip) or ip  # blocks are stored normalized (::ffff:a.b.c.d is a.b.c.d)
     with locked("blocks.json", {}) as blocks:
         b = blocks.pop(ip, None)
     if b:
