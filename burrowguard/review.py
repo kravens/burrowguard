@@ -10,7 +10,7 @@ from collections import Counter
 from . import ai, colony, notify
 from .redact import INJECTION, clean_for_phone, dedupe, redact
 from .transport import Transport
-from .tripwire import latch_state, listeners, lncli
+from .tripwire import latch_state, listeners, lncli, tower_line
 from .util import STATE, load, log, run, save, tail_lines
 
 DIGEST_MAX = 180_000
@@ -183,6 +183,8 @@ def review(cfg):
     st = load("state.json", {})
     tail.append(f"Tripwire: {latch_state()[0]}, net outflow {st.get('last_net')}, "
                 f"balance drop {st.get('last_drop')}, blocks {len(load('blocks.json', {}))}")
+    if cfg["lnd"]["enabled"]:
+        tail.append(tower_line(cfg))
     if not cfg["ai"]["enabled"]:
         return notify.owner(cfg, "📋 burrowguard daily (no AI review)\n" + "\n".join(tail), tr=tr)
     try:

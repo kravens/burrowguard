@@ -30,6 +30,28 @@ def lncli(cfg, *args, timeout=40):
     return json.loads(run(["lncli", *args], user=cfg["lnd"]["user"], timeout=timeout))
 
 
+def towers(cfg):
+    """Watchtowers with a session for some policy, or None when lnd's wtclient cannot be read (off,
+    or lnd down). Active alone is not enough: a tower that never answered stays a candidate."""
+    try:
+        ts = lncli(cfg, "wtclient", "towers", timeout=10).get("towers", [])
+    except Exception:  # noqa: BLE001
+        return None
+    return sum(1 for t in ts if any(s.get("active_session_candidate") and int(s.get("num_sessions", 0)) > 0
+                                    for s in t.get("session_info", [])))
+
+
+def tower_line(cfg):
+    """One line on whether a breach is answered while lnd is down."""
+    n = towers(cfg)
+    if n is None:
+        return "Watchtowers: unknown (lnd unreadable or wtclient off)."
+    if n:
+        return f"Watchtowers: {n} with sessions, so a tower can answer a breach while lnd is down."
+    return ("Watchtowers: none with sessions. While lnd is down nothing answers a breach: set "
+            "wtclient.active=true in lnd.conf, restart lnd, then `lncli wtclient add <pubkey>@<host>:9911`.")
+
+
 def latch_state():
     """('tripped' | 'observed' | 'armed', the marker's text). Both markers hold until `rearm`."""
     for state, path in (("tripped", LATCH), ("observed", OBSERVED)):

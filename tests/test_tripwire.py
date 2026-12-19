@@ -193,6 +193,26 @@ class TripwireTest(unittest.TestCase):
                 h3 = tripwire.file_hashes(c, {})[big]
             self.assertEqual(h3, hashlib.sha256(b"a" * 5).hexdigest())
 
+    def test_towers(self):
+        def tower(*infos):  # lnd 0.18+ fills the deprecated top-level fields too
+            return {"pubkey": "02aa", "addresses": ["1.2.3.4:9911"], "active_session_candidate": True,
+                    "num_sessions": infos[0][1], "sessions": [], "session_info": [
+                        {"active_session_candidate": a, "num_sessions": n, "sessions": [], "policy_type": p}
+                        for (a, n), p in zip(infos, ("LEGACY", "ANCHOR", "TAPROOT"))]}
+        out = {"towers": [tower((True, 0), (True, 2)),   # sessions under one policy: counts
+                          tower((True, 0), (False, 0)),  # candidate that never answered: does not
+                          tower((False, 3))]}            # removed tower keeps its old sessions: does not
+        for got, n in ((out, 1), ({"towers": []}, 0), ({}, 0)):
+            with mock.patch.object(tripwire, "lncli", lambda c, *a, **k: got):
+                self.assertEqual(tripwire.towers(cfg()), n)
+        with mock.patch.object(tripwire, "lncli", side_effect=RuntimeError("wtclient not active")):
+            self.assertIsNone(tripwire.towers(cfg()))
+            self.assertEqual(tripwire.tower_line(cfg()), "Watchtowers: unknown (lnd unreadable or wtclient off).")
+        with mock.patch.object(tripwire, "towers", return_value=0):
+            self.assertIn("none with sessions. While lnd is down nothing answers", tripwire.tower_line(cfg()))
+        with mock.patch.object(tripwire, "towers", return_value=2):
+            self.assertIn("2 with sessions", tripwire.tower_line(cfg()))
+
     def test_exposed(self):
         socks = ["0.0.0.0:8080 lnd", "127.0.0.1:10009 lnd", "[::]:8332 bitcoind", "100.70.1.2:3000 node",
                  "45.155.205.4:10009 lnd", "0.0.0.0:9735 lnd"]

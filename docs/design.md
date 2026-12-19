@@ -21,6 +21,9 @@ to those ports, while ufw refuses new connections only), deletes listed macaroon
 evidence, and latches. lnd and bitcoind keep running, so no channel is force-closed. A systemd
 drop-in (`ConditionPathExists=!TRIPPED`) keeps spend apps down across reboots. In `observe` mode a
 trip writes `OBSERVED` instead of `TRIPPED`, so alerts fire once without holding spend apps down.
+The daily review reports how many watchtowers hold a session in lnd's wtclient: if the owner stops
+lnd as well, only a tower answers a channel breach. The trip alert leaves this out, so no extra lncli
+call stands between containment and the alert.
 
 Trips are numbers read from lncli and sqlite, never log text, because an outsider can write any log
 line and must not be able to take a node's shop offline:

@@ -82,6 +82,17 @@ class ReviewTest(unittest.TestCase):
         self.assertIn("## nginx site.error.log", out)
 
 
+    def test_daily_tail_reports_towers(self):
+        for enabled in (True, False):
+            sent = []
+            with mock.patch.object(review, "Transport"), mock.patch.object(review.colony, "versions"), \
+                 mock.patch.object(review.colony, "heartbeat"), mock.patch.object(review, "digest", return_value=""), \
+                 mock.patch.object(review, "tower_line", return_value="Watchtowers: 1 with sessions"), \
+                 mock.patch.object(review.notify, "owner", side_effect=lambda c, m, **k: sent.append(m)):
+                review.review(cfg(ai__enabled=False, lnd__enabled=enabled))
+            self.assertEqual("Watchtowers: 1 with sessions" in sent[0], enabled)
+
+
 class AITest(unittest.TestCase):
     SCHEMA = {"type": "object", "additionalProperties": False, "required": ["reply", "commands"],
               "properties": {"reply": {"type": "string"},
