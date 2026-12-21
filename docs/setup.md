@@ -88,9 +88,29 @@ Open `http://<tailscale ip>:8377` (or `http://127.0.0.1:8377` on the node) in a 
 your owner key in a NIP-07 signer (nos2x, Alby and others) and choose "Sign in with Nostr". Without a
 signer the page shows the event to sign elsewhere and takes the signed event back.
 
-Keep it on loopback and Tailscale: the page is plain HTTP and the service runs as root. Do not bind
-it to `0.0.0.0` or a LAN address and do not put nginx in front of it. To open it under a MagicDNS
-name, list that name in `dashboard.hosts`. Every login is announced in the owner chat.
+Keep it on loopback and Tailscale: the page is plain HTTP and the service runs as root. It refuses
+to start on `0.0.0.0` or a public address; do not use a LAN address and do not put nginx in front of
+it. Every login is announced in the owner chat.
+
+A Tailscale address in `dashboard.bind` must exist when the service starts: it waits and retries
+until Tailscale is up, and it stops starting if that address ever changes. Tested with gunicorn 27;
+Debian 12 ships 20.1, which takes the same options.
+
+### HTTPS with `tailscale serve`
+
+Tailscale can put a real certificate in front of the page, on the node's MagicDNS name. Leave
+`dashboard.bind` at loopback only (so no Tailscale address to keep in the config), then:
+
+```sh
+sudo tailscale serve --bg 8377             # https://<node>.<tailnet>.ts.net -> 127.0.0.1:8377
+```
+
+and list that name: `hosts = ["<node>.<tailnet>.ts.net"]` under `[dashboard]`. Open the `https://`
+address; `sudo tailscale serve --https=443 off` stops it.
+
+Never `tailscale funnel` this port. Behind Serve every request reaches the page from `127.0.0.1`, so
+the page can no longer tell who is on the tailnet: Tailscale decides that. Funnel would let the whole
+internet through, with only the Nostr signature left.
 
 ## Upgrading
 

@@ -138,7 +138,8 @@ Release notes never reach the AI or the colony.
 `burrowguard dashboard` serves one page with gunicorn, as root (the firewall and the latch need it),
 on `dashboard.bind`: loopback by default, plus the Tailscale address the owner adds. It refuses to
 start on an address outside `network.trusted_nets` (`0.0.0.0`, a public address, a name). Plain HTTP,
-so not a LAN address either, and no reverse proxy in front (the page checks the caller's address).
+so not a LAN address either, and no reverse proxy in front (the page checks the caller's address),
+except `tailscale serve`, which only lets the tailnet through and adds HTTPS (never `funnel`).
 
 A request is served only when all of these hold:
 

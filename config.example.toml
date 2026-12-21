@@ -52,7 +52,8 @@ enabled = true                     # hourly: new GitHub releases go to the owner
 
 [dashboard]
 bind = ["127.0.0.1:8377"]          # add your Tailscale address: ["127.0.0.1:8377", "100.x.y.z:8377"]. Never 0.0.0.0.
-hosts = []                         # names the page may be opened under besides IP addresses, e.g. a MagicDNS name
+hosts = []                         # names the page may be opened under besides IP addresses: the MagicDNS name
+                                   # when you use `tailscale serve` for HTTPS (docs/setup.md)
 
 [ai]
 enabled = true
