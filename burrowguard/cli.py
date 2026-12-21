@@ -6,6 +6,8 @@ Every command runs as root and reads /etc/burrowguard/config.toml (or BURROWGUAR
   burrowguard chat            long-running: owner chat and colony listener
   burrowguard review          daily: AI log review, versions, colony heartbeat
   burrowguard wot             hourly: refresh the web of trust, set the invite allowlist
+  burrowguard releases        hourly: tell the owner about new releases of the node's software
+  burrowguard dashboard       long-running: the owner's web page (gunicorn), Nostr login
   burrowguard rearm           clear a trip (acks payments so far, starts spend apps, reopens ports)
   burrowguard status          print the owner-chat status
   burrowguard digest          print the redacted digest the review would send
@@ -66,6 +68,12 @@ def main(argv=None):
         from .nostr import npub_hex
         allow = [w["owner"]] + [npub_hex(n) for n in cfg["colony"]["inviters"]]
         print(json.dumps(Transport(cfg).call("allowlist", want=allow)))
+    elif cmd == "releases":
+        from . import releases
+        print("\n\n".join(releases.check(cfg)) or "no new releases")
+    elif cmd == "dashboard":
+        from . import dashboard
+        dashboard.serve(cfg)
     elif cmd == "rearm":
         from . import tripwire
         print("started:", ", ".join(tripwire.rearm(cfg)) or "none")

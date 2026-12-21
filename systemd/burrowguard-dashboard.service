@@ -1,0 +1,12 @@
+[Unit]
+Description=burrowguard dashboard (gunicorn, loopback and Tailscale only, Nostr login)
+After=network-online.target tailscaled.service
+
+[Service]
+ExecStart=/usr/local/sbin/burrowguard dashboard
+Restart=always
+RestartSec=10
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

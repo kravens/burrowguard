@@ -24,6 +24,9 @@ again without it. Others refresh hourly and never go back to an older list.
 Burrowguard trusts the sentries of people your main key follows (kind 3), and only through their
 vouch list. You do not need to follow anyone's sentry.
 
+To trust a runner without following them, send `peer <their npub>` in the owner chat (`unpeer` undoes
+it), or add them under "Peers you added" on the dashboard.
+
 ## 3. Make or join the group
 
 In White Noise, create a group (or be added to one) with the runners you trust, and add your

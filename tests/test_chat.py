@@ -30,6 +30,17 @@ class ChatTest(unittest.TestCase):
             self.assertTrue(chat.SPEND_OR_SECRET.search(refused), refused)
         self.assertFalse(chat.SPEND_OR_SECRET.search("sudo systemctl restart nginx"))
 
+    def test_peer_verbs(self):
+        fresh_state()
+        o = chat.Owner(cfg(), mock.Mock())
+        with mock.patch.object(chat.wot, "refresh", return_value={"people": [1, 2], "sentries": {}}):
+            self.assertIn("Peer added. Web of trust: 2 people", o.handle("peer " + "AB" * 32))
+        self.assertEqual(util.load("peers.json", []), ["ab" * 32])
+        self.assertEqual(o.handle("peer npub1nope"), "Not an npub.")
+        with mock.patch.object(chat.wot, "refresh", side_effect=RuntimeError("no relay")):
+            self.assertIn("Peer removed; it counts from the next hourly refresh", o.handle("unpeer " + "ab" * 32))
+        self.assertEqual(util.load("peers.json", []), [])
+
     def router(self, direct=True):
         tr = mock.Mock()
         tr.ids.return_value = {"account": "99" * 32, "owner_group": "0a" * 16, "colony_groups": ["0c" * 16]}

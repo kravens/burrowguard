@@ -51,7 +51,8 @@ done or need the owner. "reply": plain text for a phone, no markdown tables, und
 SHELL_ON = ("Any other command is shown to the owner in full and runs only if they approve it with a "
             "one-time code; it runs via bash as the AI user (use sudo for root).")
 SHELL_OFF = ("You cannot run other commands. To change something, tell the owner which of these verbs "
-             "to send: block <ip> [hours], unblock <ip>, contain, rearm, share <id>; or which command "
+             "to send: block <ip> [hours], unblock <ip>, contain, rearm, share <id>, peer <npub>, unpeer <npub>; "
+             "or which command "
              "to run themselves over SSH.")
 
 AGENT_SCHEMA = {"type": "object", "additionalProperties": False, "required": ["reply", "commands"],
@@ -65,6 +66,7 @@ share <id> - whistle a held alert to the colony
 contain - trip now: stop spend apps, close RPC ports
 rearm - after a trip (asks for a code)
 groups · join <id> · leave <id> - colony groups
+peer <npub> · unpeer <npub> - trust a runner you do not follow
 wot - refresh the web of trust now
 new - forget the conversation"""
 
@@ -281,9 +283,10 @@ class Owner:
                     f"Only do this after you found the cause. Reply `rearm {self.rearm_code[0]}` within 10 min.")
         if cmd in ("join", "leave") and args:
             known = set(self.router_groups()) | set(load("colonies.json", []))
-            match = [g for g in known if g.startswith(args[0].lower())]
+            a = args[0].lower()
+            match = [g for g in known if g.startswith(a)] or ([a] if re.fullmatch(r"[0-9a-f]{32,64}", a) else [])
             if len(match) != 1:
-                return "Give a unique prefix of a group id from `groups`."
+                return "Give a unique prefix of a group id from `groups`, or a whole group id."
             g = match[0]
             if cmd == "join" and g == self.tr.ids()["owner_group"]:
                 return "That is the owner chat."
@@ -296,6 +299,17 @@ class Owner:
                         return "Not a colony joined from chat (config colonies: transport.colony_groups)."
                     cols.remove(g)
             return f"{'Joined' if cmd == 'join' else 'Left'} colony {g[:12]}… (restart not needed)."
+        if cmd in ("peer", "unpeer") and args:
+            try:
+                wot.set_peer(npub_hex(args[0]), cmd == "peer")
+            except ValueError:
+                return "Not an npub."
+            done = "added" if cmd == "peer" else "removed"
+            try:
+                w = wot.refresh(self.cfg)
+            except Exception as e:  # noqa: BLE001
+                return f"Peer {done}; it counts from the next hourly refresh ({e})."
+            return f"Peer {done}. Web of trust: {len(w['people'])} people, {len(w['sentries'])} vouched sentries."
         if cmd == "wot":
             try:
                 w = wot.refresh(self.cfg)

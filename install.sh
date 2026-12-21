@@ -16,10 +16,12 @@ BIN=/usr/local/sbin/burrowguard
 CONF=/etc/burrowguard/config.toml
 STATE=/var/lib/burrowguard
 UNITS="burrowguard-tripwire.service burrowguard-tripwire.timer burrowguard-review.service burrowguard-review.timer
-burrowguard-wot.service burrowguard-wot.timer burrowguard-chat.service burrowguard-wnd.service"
+burrowguard-wot.service burrowguard-wot.timer burrowguard-chat.service burrowguard-wnd.service
+burrowguard-releases.service burrowguard-releases.timer burrowguard-dashboard.service"
 
 if [ "${1:-}" = "--uninstall" ]; then
   systemctl disable --now burrowguard-tripwire.timer burrowguard-review.timer burrowguard-wot.timer \
+    burrowguard-releases.timer burrowguard-dashboard.service \
     burrowguard-chat.service burrowguard-wnd.service 2>/dev/null || true
   for u in $UNITS; do rm -f "/etc/systemd/system/$u"; done
   rm -f /etc/systemd/system/*.service.d/burrowguard-latch.conf
@@ -83,7 +85,10 @@ print(config.load()['transport']['user'])")
 id "$tuser" >/dev/null 2>&1 || useradd --system --home-dir /var/lib/burrowguard-wn --shell /usr/sbin/nologin "$tuser"
 
 systemctl daemon-reload
-systemctl enable --now burrowguard-tripwire.timer burrowguard-review.timer burrowguard-wot.timer
+systemctl enable --now burrowguard-tripwire.timer burrowguard-review.timer burrowguard-wot.timer \
+  burrowguard-releases.timer
+# The dashboard is opt-in (docs/setup.md); an upgrade restarts it if it runs.
+systemctl try-restart burrowguard-dashboard.service
 if [ "$backend" = wn ]; then
   install -d -m 700 -o "$tuser" -g "$tuser" /var/lib/burrowguard-wn
   systemctl enable --now burrowguard-wnd.service

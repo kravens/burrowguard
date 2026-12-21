@@ -88,6 +88,17 @@ def tail_lines(path, n, max_bytes=64 << 20):
     return [l.decode(errors="replace") for l in lines[-n:]]
 
 
+def set_member(name, item, on, cap):
+    """Put item on (or take it off) the JSON list `name`, under its lock. Returns whether it is on the
+    list afterwards: False after an add means the list is full."""
+    with locked(name, []) as items:
+        if on and item not in items and len(items) < cap:
+            items.append(item)
+        elif not on and item in items:
+            items.remove(item)
+        return item in items
+
+
 @contextlib.contextmanager
 def locked(name, default):
     """Load name under an exclusive lock, yield it, save it on a clean exit.

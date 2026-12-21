@@ -1,0 +1,306 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Burrowguard</title>
+<style nonce="{{nonce}}">
+  :root { color-scheme: dark; --bg: #14110f; --card: #1e1a17; --line: #3a322c; --fg: #ece4da; --dim: #a39686;
+          --accent: #f7931a; --bad: #ff6b5e; --ok: #7fc97f; }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--fg); font: 15px/1.45 system-ui, sans-serif; }
+  header { display: flex; flex-wrap: wrap; gap: .6rem; align-items: center; padding: .8rem 1rem;
+           border-bottom: 1px solid var(--line); }
+  h1 { font-size: 1.15rem; margin: 0 auto 0 0; }
+  h2 { font-size: 1rem; margin: 0 0 .6rem; }
+  main { display: grid; gap: 1rem; padding: 1rem; grid-template-columns: repeat(auto-fit, minmax(min(100%, 26rem), 1fr)); }
+  section { background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: .9rem; min-width: 0; }
+  section.wide { grid-column: 1 / -1; }
+  pre { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; font: 13px/1.45 ui-monospace, monospace; }
+  .scroll { overflow-x: auto; }
+  table { border-collapse: collapse; width: 100%; font-size: 14px; }
+  th, td { text-align: left; padding: .3rem .5rem .3rem 0; border-bottom: 1px solid var(--line); vertical-align: top; }
+  th { color: var(--dim); font-weight: 500; }
+  td.mono, .mono { font-family: ui-monospace, monospace; font-size: 13px; overflow-wrap: anywhere; }
+  .dim { color: var(--dim); }
+  .pill { padding: .15rem .6rem; border-radius: 99px; border: 1px solid var(--ok); color: var(--ok); font-size: 13px; }
+  .pill.bad { border-color: var(--bad); color: var(--bad); }
+  .bad { color: var(--bad); }
+  form, .row { display: flex; flex-wrap: wrap; gap: .5rem; margin-top: .7rem; align-items: end; }
+  label { display: grid; gap: .2rem; font-size: 13px; color: var(--dim); flex: 1 1 12rem; }
+  label.small { flex: 0 1 6rem; }
+  input, textarea { background: var(--bg); color: var(--fg); border: 1px solid var(--line); border-radius: 6px;
+                    padding: .45rem .55rem; font: inherit; width: 100%; }
+  textarea { font: 12px/1.4 ui-monospace, monospace; min-height: 7rem; }
+  button { background: transparent; color: var(--fg); border: 1px solid var(--line); border-radius: 6px;
+           padding: .45rem .8rem; font: inherit; cursor: pointer; }
+  button:hover { border-color: var(--accent); }
+  button.primary { background: var(--accent); border-color: var(--accent); color: #14110f; font-weight: 600; }
+  button.danger { border-color: var(--bad); color: var(--bad); }
+  :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  a { color: var(--accent); }
+  svg { display: block; width: 100%; min-width: 40rem; height: auto; }
+  svg text { fill: var(--fg); font: 12px ui-monospace, monospace; dominant-baseline: middle; }
+  svg line { stroke: var(--line); stroke-width: 1.5; }
+  svg line.added { stroke-dasharray: 4 4; }
+  svg circle { fill: var(--card); stroke: var(--ok); stroke-width: 2; }
+  svg circle.you { fill: var(--accent); stroke: var(--accent); }
+  svg circle.person { stroke: var(--dim); }
+  svg circle.warn { stroke: var(--bad); stroke-dasharray: 3 2; }
+  svg text.warn { fill: var(--bad); }
+  #msg { min-height: 1.4rem; padding: 0 1rem; margin: .6rem 0 0; color: var(--accent); white-space: pre-wrap; }
+  #login { max-width: 34rem; margin: 12vh auto; padding: 1rem; }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<div id="login" hidden>
+  <section>
+    <h1>🦫 Burrowguard</h1>
+    <p class="dim">Sign a one-time challenge with the owner's Nostr key. The key stays in your signer.</p>
+    <div class="row"><button class="primary" id="signin">Sign in with Nostr</button></div>
+    <p id="loginmsg" class="bad" role="alert"></p>
+    <div id="manual" hidden>
+      <p class="dim">No Nostr extension (NIP-07) in this browser. Sign this event with the owner's key
+        elsewhere within 5 minutes, for example <code>nak event</code>, and paste the signed event.</p>
+      <label>Event to sign<textarea id="tmpl" readonly></textarea></label>
+      <label>Signed event<textarea id="signed" spellcheck="false"></textarea></label>
+      <div class="row"><button class="primary" id="paste">Sign in</button></div>
+    </div>
+  </section>
+</div>
+
+<div id="dash" hidden>
+  <header>
+    <h1>🦫 Burrowguard</h1>
+    <span id="latch" class="pill"></span>
+    <button id="refresh">Refresh</button>
+    <button id="logout">Sign out</button>
+  </header>
+  <p id="msg" role="status" aria-live="polite"></p>
+  <main>
+    <section><h2>Node</h2><pre id="status"></pre>
+      <div class="row">
+        <button class="danger" id="contain">Contain now</button>
+        <button id="rearm">Re-arm</button>
+      </div>
+    </section>
+
+    <section><h2>Software</h2><div class="scroll" id="software"></div>
+      <div class="row"><button id="relcheck">Check for releases now</button></div>
+    </section>
+
+    <section class="wide"><h2>Firewall blocks</h2><div class="scroll" id="blocks"></div>
+      <form id="blockform">
+        <label>Address to block<input name="ip" required autocomplete="off" placeholder="45.155.205.7"></label>
+        <label class="small">Hours<input name="hours" type="number" min="1" max="168" value="24"></label>
+        <button>Block</button>
+      </form>
+    </section>
+
+    <section><h2>Never blocked</h2>
+      <p class="dim">Addresses you unblocked for good. No detector and no colony quorum blocks them.</p>
+      <div class="scroll" id="allow"></div>
+    </section>
+
+    <section><h2>Peers you added</h2>
+      <p class="dim">People trusted besides your Nostr follows. Their sentries count once they vouch for
+        them (kind 30000, d=burrowguard).</p>
+      <div class="scroll" id="peers"></div>
+      <form id="peerform">
+        <label>Peer's npub<input name="npub" required autocomplete="off" placeholder="npub1…"></label>
+        <button>Add peer</button>
+      </form>
+    </section>
+
+    <section class="wide"><h2>Burrow network</h2>
+      <p class="dim" id="graphnote"></p>
+      <div class="scroll" id="graph"></div>
+    </section>
+
+    <section class="wide"><h2>Sentries</h2><p class="dim" id="wot"></p><div class="scroll" id="sentries"></div>
+      <div class="row"><button id="wotbtn">Refresh web of trust</button></div>
+    </section>
+
+    <section><h2>Addresses the colony reported (6 h)</h2><div class="scroll" id="reports"></div></section>
+
+    <section><h2>Held whistles</h2><div class="scroll" id="pending"></div></section>
+
+    <section><h2>Colony groups</h2><div class="scroll" id="groups"></div>
+      <form id="groupform">
+        <label>Group id (hex)<input name="gid" required autocomplete="off"></label>
+        <button>Join</button>
+      </form>
+    </section>
+
+    <section><h2>Daily review</h2><pre id="verdict"></pre></section>
+    <section class="wide"><h2>Alerts, last 7 days</h2><pre id="alerts"></pre></section>
+  </main>
+</div>
+
+<script nonce="{{nonce}}">
+"use strict";
+const $ = id => document.getElementById(id);
+// Every value from the node goes in as text, never as HTML: block reasons and alerts hold attacker text.
+const el = (tag, text, cls) => { const e = document.createElement(tag); if (text != null) e.textContent = text;
+                                 if (cls) e.className = cls; return e; };
+const btn = (text, fn, cls) => { const b = el("button", text, cls); b.type = "button"; b.onclick = fn; return b; };
+const when = t => t ? new Date(t * 1000).toLocaleString() : "never";
+const cut = k => k.slice(0, 12) + "…" + k.slice(-6);
+const short = k => { const s = el("span", cut(k), "mono"); s.title = k; return s; };
+
+function table(id, heads, rows, empty) {
+  const box = $(id);
+  box.replaceChildren();
+  if (!rows.length) { box.append(el("p", empty, "dim")); return; }
+  const t = el("table"), hr = t.createTHead().insertRow();
+  heads.forEach(h => hr.append(el("th", h)));
+  const body = t.createTBody();
+  for (const r of rows) {
+    const tr = body.insertRow();
+    for (const c of r) { const td = tr.insertCell(); td.append(...[].concat(c).map(x => x instanceof Node ? x : String(x))); }
+  }
+  box.append(t);
+}
+
+const svg = (tag, attrs, text) => { const e = document.createElementNS("http://www.w3.org/2000/svg", tag);
+                                    for (const k in attrs) e.setAttribute(k, attrs[k]);
+                                    if (text != null) e.textContent = text; return e; };
+// You -> the people you trust -> the sentries they vouch for. The Sentries table below holds the same facts.
+function graph(s) {
+  const MAX = 60, ROW = 30, X = [40, 250, 540];
+  const sent = s.sentries.slice(0, MAX);
+  const people = [...new Set([...sent.flatMap(x => x.owners), ...s.peers])].filter(p => p !== s.owner);
+  // Rows follow the middle column, so lines cross little: your own sentries first, unvouched ones last.
+  const row = x => x.owners.length ? Math.min(...x.owners.map(o => people.indexOf(o))) : Infinity;
+  sent.sort((a, b) => row(a) - row(b));
+  const h = Math.max(people.length, sent.length, 1) * ROW + 30;
+  const y = (i, n) => h / 2 + (i - (n - 1) / 2) * ROW;
+  const root = svg("svg", {viewBox: `0 0 860 ${h}`, role: "img",
+                           "aria-label": `Trust graph: you, ${people.length} people, ${sent.length} sentries`});
+  const lines = svg("g"), nodes = svg("g");
+  const node = (x, yy, cls, label, tip, warn) => {
+    const g = svg("g");
+    g.append(svg("title", {}, tip), svg("circle", {cx: x, cy: yy, r: 7, class: cls}),
+             svg("text", {x: x + 13, y: yy, class: warn ? "warn" : ""}, label));
+    nodes.append(g);
+  };
+  const edge = (x1, y1, x2, y2, cls) => lines.append(svg("line", {x1, y1, x2, y2, class: cls || ""}));
+  node(X[0], h / 2, "you", "you", s.owner);
+  people.forEach((p, i) => {
+    const added = s.peers.includes(p);
+    edge(X[0], h / 2, X[1], y(i, people.length), added ? "added" : "");
+    node(X[1], y(i, people.length), "person", cut(p) + (added ? " · added" : ""), p + (added ? "\nadded on this page" : "\nyou follow them"));
+  });
+  sent.forEach((x, i) => {
+    const yy = y(i, sent.length);
+    for (const o of x.owners) {
+      if (o === s.owner) edge(X[0], h / 2, X[2], yy);
+      else edge(X[1], y(people.indexOf(o), people.length), X[2], yy);
+    }
+    const bad = !x.owners.length ? " · unvouched" : x.silent ? " · silent" : "";
+    node(X[2], yy, bad ? "warn" : "", cut(x.key) + (bad || (x.key === s.self ? " · this node" : "")),
+         `${x.key}\nlast heard: ${when(x.last)}`, bad);
+  });
+  root.append(lines, nodes);
+  $("graph").replaceChildren(root);
+  $("graphnote").textContent = "You, the people you trust, and the sentries they vouch for. Dashed line: a peer you added. " +
+    "Red: silent over 48 h, or heard but vouched for by nobody." +
+    (s.sentries.length > MAX ? ` Showing ${MAX} of ${s.sentries.length} sentries.` : "");
+}
+
+async function api(path, body) {
+  const r = await fetch(path, body ? {method: "POST", headers: {"Content-Type": "application/json"},
+                                      body: JSON.stringify(body)} : {});
+  const j = await r.json().catch(() => ({error: "bad answer"}));
+  if (r.status === 401 && path !== "/api/login") show(false);
+  if (!r.ok) throw new Error(j.error || r.statusText);
+  return j;
+}
+
+function show(dash) { $("dash").hidden = !dash; $("login").hidden = dash; }
+
+async function act(verb, ...args) {
+  $("msg").textContent = "…";
+  try { $("msg").textContent = (await api("/api/act", {verb, args})).message; await load(); }
+  catch (e) { $("msg").textContent = "Failed: " + e.message; }
+}
+
+async function load() {
+  let s;
+  try { s = await api("/api/state"); } catch (e) { return; }
+  show(true);
+  const latch = {armed: "armed", tripped: "TRIPPED", observed: "would have tripped"}[s.latch] + " · " + s.mode;
+  $("latch").textContent = latch;
+  $("latch").className = "pill" + (s.latch === "armed" ? "" : " bad");
+  $("status").textContent = s.status;
+  $("alerts").textContent = s.alerts;
+  const v = s.verdict;
+  $("verdict").textContent = v ? [v.verdict + ": " + v.summary].concat(
+    v.findings.map(f => `- [${f.severity}] ${f.title}: ${f.evidence}`)).join("\n") : "No daily verdict yet.";
+  table("software", ["Service", "Running", "Latest release", ""], s.software.map(x => {
+    const link = el("a", "notes"); link.href = x.url || "#"; link.rel = "noreferrer"; link.target = "_blank";
+    return [x.name, x.running || "?", [x.tag || "not checked", x.urgent ? el("span", " ⚠ security", "bad") : ""],
+            x.url ? link : ""];
+  }), "Nothing recorded yet: the daily review reads the versions, the hourly check the releases.");
+  table("blocks", ["Address", "Until", "By", "Reason", ""], s.blocks.map(b => [
+    el("span", b.ip, "mono"), when(b.until), b.source, b.reason,
+    [btn("Unblock", () => act("unblock", b.ip)), " ", btn("Unblock for good", () => act("allow", b.ip))]]),
+    "No active blocks.");
+  table("allow", ["Address", ""], s.allow.map(ip => [el("span", ip, "mono"),
+    btn("Remove", () => act("disallow", ip))]), "None.");
+  table("peers", ["Person", ""], s.peers.map(k => [short(k), btn("Remove", () => act("unpeer", k))]), "None.");
+  const silent = s.sentries.filter(x => x.silent).length;
+  $("wot").textContent = s.people == null ? "Web of trust not loaded: refresh it."
+    : `${s.people} people trusted, refreshed ${when(s.wot_at)}.` + (silent ? ` Silent over 48 h: ${silent}.` : "");
+  table("sentries", ["Sentry", "Vouched for by", "Last heard"], s.sentries.map(x => [
+    short(x.key), x.owners.length ? x.owners.flatMap(o => [short(o), " "]) : el("span", "nobody (ignored)", "bad"),
+    [when(x.last), x.silent ? el("span", " silent", "bad") : ""]]),
+    "No sentries heard or vouched for yet.");
+  graph(s);
+  table("reports", ["Address", "Sentries", "People", ""], s.reports.map(r => [el("span", r.ip, "mono"), r.sentries,
+    r.owners, btn("Block", () => act("block", r.ip))]), "None.");
+  table("pending", ["Whistle", ""], s.pending.map(p => [p.text, btn("Share with the colony", () => act("share", p.id))]),
+    "Nothing waits for you.");
+  table("groups", ["Group", ""], s.groups.map(g => [el("span", g, "mono"), btn("Leave", () => act("leave", g))]),
+    "No colony groups.");
+}
+
+async function login(sign) {
+  $("loginmsg").textContent = "";
+  try {
+    const ev = await sign();
+    await api("/api/login", {event: ev});
+    $("manual").hidden = true;
+    await load();
+  } catch (e) { $("loginmsg").textContent = "Not signed in: " + e.message; }
+}
+
+async function template() {
+  const c = await api("/api/challenge");
+  return {kind: c.kind, created_at: Math.floor(Date.now() / 1000), content: "",
+          tags: [["u", location.origin + "/api/login"], ["method", "POST"], ["challenge", c.challenge]]};
+}
+
+$("signin").onclick = async () => {
+  if (window.nostr) return login(async () => window.nostr.signEvent(await template()));
+  try { $("tmpl").value = JSON.stringify(await template()); $("manual").hidden = false; }
+  catch (e) { $("loginmsg").textContent = e.message; }
+};
+$("paste").onclick = () => login(async () => JSON.parse($("signed").value));
+$("logout").onclick = async () => { await api("/api/logout", {}).catch(() => {}); show(false); };
+$("refresh").onclick = load;
+$("wotbtn").onclick = () => act("wot");
+$("relcheck").onclick = () => act("releases");
+$("contain").onclick = () => confirm("Stop the spend apps and close the RPC ports now?") && act("contain");
+$("rearm").onclick = () => confirm("Re-arming starts the spend apps again and acknowledges every payment so far. " +
+                                   "Only do this after you found the cause. Re-arm?") && act("rearm");
+const form = (id, fn) => $(id).onsubmit = e => { e.preventDefault(); fn(new FormData(e.target)); e.target.reset(); };
+form("blockform", d => act("block", d.get("ip").trim(), d.get("hours") || "24"));
+form("peerform", d => act("peer", d.get("npub").trim()));
+form("groupform", d => act("join", d.get("gid").trim()));
+setInterval(() => $("dash").hidden || load(), 60000);
+load().then(() => $("dash").hidden && show(false));
+</script>
+</body>
+</html>

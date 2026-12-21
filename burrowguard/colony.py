@@ -35,6 +35,11 @@ def version_indicators(svc):
     return [f"ver:{svc} {v}"[:120]] if v else []
 
 
+def summary(rec):
+    """A whistle record on one line: rule · service · address · indicators."""
+    return " · ".join([rec["r"], rec["svc"]] + ([rec["ip"]] if "ip" in rec else []) + rec.get("ind", []))
+
+
 def _post(cfg, tr, groups, rec):
     text = whistle.render(rec)
     return sum(tr.send(g, text, key=f"whistle-{rec['id']}-{g[:8]}") for g in groups)
@@ -72,9 +77,7 @@ def outgoing(cfg, findings, tr):
             else:
                 pid = secrets.token_hex(2)
                 pending[pid] = {"at": now, "rec": rec}
-                lines.append(f"Whistle to the colony? `share {pid}` sends: {f['rule']} · {f['service']}"
-                             + (f" · {rec['ip']}" if "ip" in rec else "")
-                             + "".join(f" · {i}" for i in rec.get("ind", [])))
+                lines.append(f"Whistle to the colony? `share {pid}` sends: {summary(rec)}")
         st["sent"], st["pending"] = sent, dict(list(pending.items())[-MAX_PENDING:])
     for rec in to_send:
         if _post(cfg, tr, groups, rec):
@@ -178,6 +181,23 @@ def silent_peers(now=None):
     w = wot.get()
     peers = load("colony.json", {}).get("peers", {})
     return sorted(k for k, p in peers.items() if wot.owners(w, k) and now - p.get("last", 0) > 48 * 3600)
+
+
+def overview(now=None):
+    """The colony as data, for the dashboard: every sentry heard or vouched for, the addresses reported
+    within the window, and the whistles that wait for the owner."""
+    now = now or time.time()
+    w, st = wot.get(), load("colony.json", {})
+    heard, silent = st.get("peers", {}), set(silent_peers(now))
+    sentries = [{"key": k, "owners": sorted(wot.owners(w, k)), "last": heard.get(k, {}).get("last", 0),
+                 "silent": k in silent} for k in set(heard) | set(w["sentries"] if w else ())]
+    sentries.sort(key=lambda s: (not s["owners"], -s["last"], s["key"]))
+    reports = []
+    for ip, rs in st.get("reports", {}).items():
+        by_sentries, by_people = vouchers(w, rs, now)
+        reports.append({"ip": ip, "sentries": len(by_sentries), "owners": len(by_people)})
+    return {"sentries": sentries, "reports": reports,
+            "pending": [{"id": k, "text": summary(v["rec"])} for k, v in st.get("pending", {}).items()]}
 
 
 def versions(cfg):

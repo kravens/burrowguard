@@ -18,6 +18,14 @@ class FirewallTest(unittest.TestCase):
         for ip in ("10.1.1.1", "100.100.1.1", "127.0.0.1", "fd7a:115c:a1e0::1", "185.220.101.7", "45.155.205.10",
                    "not-an-ip", "0.0.0.0"):
             self.assertIsNotNone(w(ip), ip)
+        self.assertEqual(firewall.allow("10.0.0.1"), (False, "not a public address"))
+        self.assertEqual(firewall.allow("::ffff:45.155.205.9"), (True, ""))  # unblocked for good by the owner
+        self.assertIn("protected", w("45.155.205.9"))
+        util.save("blocks.json", {"45.155.205.8": {"until": 9e9, "reason": "r", "source": "local", "fw": "ufw"}})
+        with mock.patch.object(firewall, "_ok", return_value=False):          # ufw refuses: say so
+            self.assertIn("firewall command failed", firewall.allow("45.155.205.8")[1])
+        firewall.disallow("45.155.205.9")
+        self.assertIsNone(w("45.155.205.9"))
 
     def test_ufw_checked_locked_and_capped(self):
         c = cfg(network__firewall="ufw", contain__close_ports=[8080, 10009])

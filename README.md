@@ -87,6 +87,13 @@ so their nodes block the same attacker before it reaches them.
   Its answer is schema-checked on the node, and prompt-injection attempts in your logs are flagged
   deterministically.
 
+- **Tells you about releases.** New GitHub releases of lnd, Bitcoin Core and whatever else you list
+  reach your chat within the hour, next to the version you run, marked when the notes speak of
+  security.
+- **Has a dashboard, for you only.** A page on loopback and your Tailscale address: the colony, the
+  blocks and their undo, peers, held whistles, contain and re-arm. You sign in by signing a
+  challenge with your Nostr key in the browser.
+
 Trust comes from Nostr: people you follow vouch for their own sentries in a NIP-51 list
 (`kind 30000`, `d=burrowguard`), and everything is signature-checked on the node.
 
@@ -94,6 +101,7 @@ Trust comes from Nostr: people you follow vouch for their own sentries in a NIP-
 
 Debian 12+ / Raspberry Pi OS / RaspiBlitz, Python 3.11+ (standard library only), systemd, ufw or
 nftables, a White Noise account for the sentry (MDK `wn`/`wnd`, or the MDK 0.19 agent connector),
+gunicorn for the dashboard (`apt install gunicorn`; optional),
 optionally an AI for the review and chat: Claude Code, any OpenAI-compatible endpoint (local or
 hosted), or any command.
 

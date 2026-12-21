@@ -44,6 +44,16 @@ peer_block_quorum = 2              # distinct people whose sentries reported the
 accept_peer_blocks = true
 inviters = []                      # npubs besides you that may add the sentry to a group
 
+[releases]
+enabled = true                     # hourly: new GitHub releases go to the owner chat
+# prereleases = false              # true: release candidates too
+# Replaces the default list. A name that is also in [versions] gets "You run ..." in the message.
+# repos = { lnd = "lightningnetwork/lnd", bitcoind = "bitcoin/bitcoin", lnbits = "lnbits/lnbits", btcpayserver = "btcpayserver/btcpayserver", thunderhub = "apotdevin/thunderhub", raspiblitz = "raspiblitz/raspiblitz" }
+
+[dashboard]
+bind = ["127.0.0.1:8377"]          # add your Tailscale address: ["127.0.0.1:8377", "100.x.y.z:8377"]. Never 0.0.0.0.
+hosts = []                         # names the page may be opened under besides IP addresses, e.g. a MagicDNS name
+
 [ai]
 enabled = true
 approved_shell = false             # true: the AI may propose any command, run after `yes <code>`

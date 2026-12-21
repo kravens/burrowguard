@@ -17,11 +17,12 @@ import shutil
 import subprocess
 import time
 
-from .util import locked, log, run
+from .util import load, locked, log, run, set_member
 from .whistle import global_ip
 
 NFT_TABLE = "burrowguard"
 MAX_BLOCKS = 500
+ALLOW = "allow.json"  # addresses the owner unblocked for good: never blocked again
 
 
 def backend(cfg):
@@ -50,7 +51,7 @@ def why_not(cfg, ip, peers=None):
     if not g:
         return "not a public address"
     a = ipaddress.ip_address(g)
-    for n in cfg["network"]["trusted_nets"] + cfg["network"]["never_block"]:
+    for n in cfg["network"]["trusted_nets"] + cfg["network"]["never_block"] + load(ALLOW, []):
         try:
             if a in ipaddress.ip_network(n, strict=False):
                 return f"in protected range {n}"
@@ -133,6 +134,24 @@ def unblock(ip):
             blocks[ip] = b
             return False
         return bool(b)
+
+
+def allow(ip):
+    """The owner unblocks ip for good: on the never-block list, and its block lifted. Returns (ok, why_not)."""
+    g = global_ip(ip)
+    if not g:
+        return False, "not a public address"
+    if not set_member(ALLOW, g, True, MAX_BLOCKS):
+        return False, "the never-block list is full"
+    unblock(g)
+    if g in load("blocks.json", {}):
+        return False, "on the never-block list, but the firewall command failed: blocked until it expires"
+    return True, ""
+
+
+def disallow(ip):
+    """Take ip off the never-block list."""
+    set_member(ALLOW, global_ip(ip) or ip, False, MAX_BLOCKS)
 
 
 def expire(now=None):

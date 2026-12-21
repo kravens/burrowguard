@@ -93,6 +93,17 @@ DEFAULTS = {
         "lnd": ["lnd", "--version"],
         "bitcoind": ["bitcoind", "-version"],
     },
+    "releases": {
+        "enabled": True,
+        # service -> GitHub repo. A service named as in [versions] gets "You run ..." in the message.
+        "repos": {"lnd": "lightningnetwork/lnd", "bitcoind": "bitcoin/bitcoin"},
+        "prereleases": False,           # release candidates too
+    },
+    "dashboard": {
+        # Loopback and your Tailscale address only: the page is plain HTTP and runs as root.
+        "bind": ["127.0.0.1:8377"],
+        "hosts": [],                    # names besides IP addresses the page may be opened under (MagicDNS)
+    },
     "ai": {
         "enabled": True,
         # "claude": Claude Code CLI. "openai": any OpenAI-compatible endpoint, local (Ollama, LM Studio,
@@ -114,11 +125,14 @@ DEFAULTS = {
 }
 
 
+FREE_TABLES = ("versions", "releases.repos")  # the user's table replaces the default: any keys
+
+
 def _merge(base, over, path=""):
     for k, v in over.items():
         if k not in base:
             raise ValueError(f"unknown setting {path}{k}")
-        if isinstance(base[k], dict) and k != "versions":
+        if isinstance(base[k], dict) and path + k not in FREE_TABLES:
             if not isinstance(v, dict):
                 raise ValueError(f"{path}{k} must be a table")
             _merge(base[k], v, f"{path}{k}.")
@@ -139,6 +153,11 @@ def load(path=None):
         t["socket"] = os.path.join(t["home"], "dev", "wn-agent.sock" if t["backend"] == "wn-agent" else "wnd.sock")
     if not t["binary"]:
         t["binary"] = "wn-agent" if t["backend"] == "wn-agent" else "wn"
+    for k in ("bind", "hosts"):
+        if not (isinstance(cfg["dashboard"][k], list) and all(isinstance(x, str) for x in cfg["dashboard"][k])):
+            raise ValueError(f"dashboard.{k} must be a list of strings")
+    if not isinstance(cfg["releases"]["repos"], dict):
+        raise ValueError("releases.repos must be a table")
     a = cfg["ai"]
     if a["backend"] not in ("claude", "openai", "command"):
         raise ValueError("ai.backend must be claude, openai or command")

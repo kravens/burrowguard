@@ -7,7 +7,7 @@ import unittest
 from unittest import mock
 
 from helpers import HERE, fresh_state, cfg, sign, event
-from burrowguard import nostr, wot
+from burrowguard import nostr, util, wot
 
 
 class NostrTest(unittest.TestCase):
@@ -143,6 +143,10 @@ class WotTest(unittest.TestCase):
         self.assertEqual(wot.owners(w, "a1" * 32), {a["pubkey"], b["pubkey"]})
         self.assertEqual(wot.owners(w, "B1" * 32), {b["pubkey"]})
         self.assertEqual(wot.owners(w, "c1" * 32), set())  # not followed by the owner
+        util.save("peers.json", [stranger["pubkey"]])      # added on the dashboard: a person without a follow
+        w = wot.refresh(c, latest=latest)
+        self.assertEqual(wot.owners(w, "c1" * 32), {stranger["pubkey"]})
+        os.remove(os.path.join(util.STATE, "peers.json"))
 
     def test_stale_list_never_wins(self):
         new = event(2, 30000, [["d", "burrowguard"]], created_at=200)  # revoked everything

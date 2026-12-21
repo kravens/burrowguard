@@ -69,6 +69,28 @@ does not fit is refused. A model on your own hardware keeps the redacted digest 
 one receives it. Turn the AI off with `ai.enabled = false`: the tripwire, detectors and colony do
 not need it.
 
+## 5. Release notifications
+
+On by default: `burrowguard-releases.timer` checks GitHub hourly and tells the owner chat about new
+releases of lnd and Bitcoin Core. List what else you run in `[releases] repos` (it replaces the
+default list). `sudo burrowguard releases` checks now; the first check only records what exists.
+
+## 6. Dashboard (optional)
+
+```sh
+sudo apt install gunicorn
+sudo nano /etc/burrowguard/config.toml     # [dashboard] bind: add "<tailscale ip>:8377" (tailscale ip -4)
+sudo systemctl enable --now burrowguard-dashboard.service
+```
+
+Open `http://<tailscale ip>:8377` (or `http://127.0.0.1:8377` on the node) in a browser that holds
+your owner key in a NIP-07 signer (nos2x, Alby and others) and choose "Sign in with Nostr". Without a
+signer the page shows the event to sign elsewhere and takes the signed event back.
+
+Keep it on loopback and Tailscale: the page is plain HTTP and the service runs as root. Do not bind
+it to `0.0.0.0` or a LAN address and do not put nginx in front of it. To open it under a MagicDNS
+name, list that name in `dashboard.hosts`. Every login is announced in the owner chat.
+
 ## Upgrading
 
 `git pull && sudo ./install.sh`. Config and state are kept.

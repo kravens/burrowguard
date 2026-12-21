@@ -74,7 +74,8 @@ after the owner sends `join` or lists it in `transport.colony_groups`.
 
 ## Trust
 
-People are the owner and the keys in the owner's follow list (kind 3). A follow is not a vouch:
+People are the owner, the keys in the owner's follow list (kind 3) and the peers the owner added
+(`peer <npub>` in the owner chat, or the dashboard). A follow is not a vouch:
 people follow anyone, so a follow list alone would let one account make any number of trusted
 sentries. Each person vouches for their own sentries in a NIP-51 follow set: kind 30000 with
 `d` = `burrowguard`. A sentry's owners are the people who list it.
@@ -121,6 +122,56 @@ version. A peer is read at most 30 whistles an hour; a node sends at most 6 an h
 
 Every sentry whistles a daily heartbeat; the daily review names vouched sentries silent for more
 than 48 hours (a relay or an attacker may be muting them).
+
+## Releases
+
+Every hour the GitHub releases of `releases.repos` are read without a login. A tag not seen before
+goes to the owner chat once, with the version running here and a mark when the notes use security
+words. That mark is a hint and its absence proves nothing: security fixes often ship without a
+word in the notes, so every release is told. The first run of a repo only records what is there,
+and at most three tags per repo are told per run. Tags that are not plain version text are dropped,
+the link is built on the node from the repo and the tag, and links inside the notes are masked.
+Release notes never reach the AI or the colony.
+
+## Dashboard
+
+`burrowguard dashboard` serves one page with gunicorn, as root (the firewall and the latch need it),
+on `dashboard.bind`: loopback by default, plus the Tailscale address the owner adds. It refuses to
+start on an address outside `network.trusted_nets` (`0.0.0.0`, a public address, a name). Plain HTTP,
+so not a LAN address either, and no reverse proxy in front (the page checks the caller's address).
+
+A request is served only when all of these hold:
+
+1. it comes from `network.trusted_nets`;
+2. its `Host` is an IP address in those nets, `localhost` or a name in `dashboard.hosts`, so a web
+   page that rebinds its own name to the node is refused;
+3. for anything but the page itself and the login, it holds a session cookie (HttpOnly,
+   SameSite=Strict, 12 h, kept in the one worker's memory, so a restart signs everyone out);
+4. for a POST, its `Origin` is the page itself.
+
+A session starts with a Nostr signature. The page asks for a one-time challenge (5 min), has the
+browser's NIP-07 signer sign a kind 27235 event (as in NIP-98) with the tags `u` = this page's own
+login address, `method` = `POST` and the challenge, and posts it. The node checks the owner's key,
+the time, the address, the challenge (used up even when the signature turns out bad), and last the
+BIP-340 signature. Failed logins are capped at 10 a minute, and every login is told to the owner
+chat with the caller's address. A browser without a signer can paste an event signed elsewhere.
+Being on the tailnet is the first factor, the owner's key the second.
+
+The page runs the owner chat's fixed verbs (`block`, `unblock`, `share`, `contain`, `rearm`, `join`,
+`leave`, `wot`, `peer`, `unpeer`) and edits one list the chat does not have:
+
+- **Never blocked** (`allow.json`): an address the owner unblocked for good. It is treated like
+  `network.never_block`, so no detector and no colony quorum blocks it again.
+
+**Peers** (`peers.json`, the chat's `peer <npub>` / `unpeer <npub>`) are people the owner trusts
+without following them on Nostr. They count as people in the web of trust; their sentries still
+count only through their own vouch list.
+
+The page draws the colony as a graph: the owner, the people the owner trusts, and the sentries they
+vouch for, with silent and unvouched sentries marked.
+
+It never reaches the AI or a shell. Everything from the node is put on the page as text, and a
+content security policy allows only the page's own script.
 
 ## AI
 

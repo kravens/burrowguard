@@ -1,0 +1,10 @@
+[Unit]
+Description=burrowguard release check (GitHub releases of the node's software)
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/burrowguard releases
+TimeoutStartSec=10min
+Nice=10
+UMask=0077

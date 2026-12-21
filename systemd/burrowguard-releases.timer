@@ -1,0 +1,10 @@
+[Unit]
+Description=burrowguard release check, hourly
+
+[Timer]
+OnBootSec=10min
+OnUnitActiveSec=1h
+RandomizedDelaySec=10min
+
+[Install]
+WantedBy=timers.target
