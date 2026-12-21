@@ -47,15 +47,19 @@ def load(name, default):
         return default
 
 
-def save(name, obj):
-    os.makedirs(STATE, mode=0o700, exist_ok=True)
-    path = os.path.join(STATE, name)
+def write_json(path, obj):
+    """Replace path with obj as JSON, readable by its owner only: whole, or not at all."""
     tmp = f"{path}.tmp{os.getpid()}"
     with open(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f:
         json.dump(obj, f)
         f.flush()
         os.fsync(f.fileno())
     os.replace(tmp, path)
+
+
+def save(name, obj):
+    os.makedirs(STATE, mode=0o700, exist_ok=True)
+    write_json(os.path.join(STATE, name), obj)
 
 
 def open_regular(path):

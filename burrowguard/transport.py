@@ -16,7 +16,7 @@ import sys
 import time
 import uuid
 
-from .util import as_user, current_user, log
+from .util import as_user, current_user, log, write_json
 
 SELF = os.environ.get("BURROWGUARD_SELF", "/usr/local/sbin/burrowguard")
 
@@ -178,9 +178,7 @@ class Transport:
                 d = json.load(f)
         except (OSError, ValueError):
             d = {}
-        with open(os.open(path + ".tmp", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f:
-            json.dump({**d, "group_id_hex": g}, f)
-        os.replace(path + ".tmp", path)
+        write_json(path, {**d, "group_id_hex": g})
         return g
 
     # wn-agent control socket
