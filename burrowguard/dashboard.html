@@ -49,6 +49,10 @@
   svg circle.warn { stroke: var(--bad); stroke-dasharray: 3 2; }
   svg text.warn { fill: var(--bad); }
   #msg { min-height: 1.4rem; padding: 0 1rem; margin: .6rem 0 0; color: var(--accent); white-space: pre-wrap; }
+  dialog { background: var(--card); color: var(--fg); border: 1px solid var(--line); border-radius: 8px;
+           width: min(100% - 2rem, 36rem); padding: 1rem; }
+  dialog::backdrop { background: rgb(0 0 0 / .6); }
+  dialog label { margin-top: .6rem; }
   #login { max-width: 34rem; margin: 12vh auto; padding: 1rem; }
   [hidden] { display: none !important; }
 </style>
@@ -60,15 +64,17 @@
     <p class="dim">Sign a one-time challenge with the owner's Nostr key. The key stays in your signer.</p>
     <div class="row"><button class="primary" id="signin">Sign in with Nostr</button></div>
     <p id="loginmsg" class="bad" role="alert"></p>
-    <div id="manual" hidden>
-      <p class="dim">No Nostr extension (NIP-07) in this browser. Sign this event with the owner's key
-        elsewhere within 5 minutes, for example <code>nak event</code>, and paste the signed event.</p>
-      <label>Event to sign<textarea id="tmpl" readonly></textarea></label>
-      <label>Signed event<textarea id="signed" spellcheck="false"></textarea></label>
-      <div class="row"><button class="primary" id="paste">Sign in</button></div>
-    </div>
   </section>
 </div>
+
+<dialog id="manual" aria-labelledby="manualtitle">
+  <h2 id="manualtitle">Sign with the owner's key</h2>
+  <p class="dim">No Nostr extension (NIP-07) in this browser. Sign this event elsewhere within 5 minutes,
+    for example with <code>nak event</code>, and paste the signed event.</p>
+  <label>Event to sign<textarea id="tmpl" readonly></textarea></label>
+  <label>Signed event<textarea id="signed" spellcheck="false"></textarea></label>
+  <div class="row"><button class="primary" id="paste">Use this signature</button><button id="nopaste">Cancel</button></div>
+</dialog>
 
 <div id="dash" hidden>
   <header>
@@ -266,42 +272,38 @@ async function load() {
     "No colony groups.");
 }
 
-async function login(sign) {
-  $("loginmsg").textContent = "";
-  try {
-    const ev = await sign();
-    await api("/api/login", {event: ev});
-    $("manual").hidden = true;
-    await load();
-  } catch (e) { $("loginmsg").textContent = "Not signed in: " + e.message; }
-}
-
-// The event the owner's key signs for one POST to `path`: a one-time challenge, bound to this page.
-async function template(path) {
+// The owner's signature for one POST to `path`: a one-time challenge, bound to this page. It comes from
+// the browser's Nostr signer, or is pasted after signing elsewhere.
+async function sign(path) {
   const c = await api("/api/challenge");
-  return {kind: c.kind, created_at: Math.floor(Date.now() / 1000), content: "",
-          tags: [["u", location.origin + path], ["method", "POST"], ["challenge", c.challenge]]};
+  const ev = {kind: c.kind, created_at: Math.floor(Date.now() / 1000), content: "",
+              tags: [["u", location.origin + path], ["method", "POST"], ["challenge", c.challenge]]};
+  if (window.nostr) return window.nostr.signEvent(ev);
+  const d = $("manual");
+  $("tmpl").value = JSON.stringify(ev);
+  $("signed").value = d.returnValue = "";
+  d.showModal();
+  return new Promise((ok, no) => d.onclose = () => {
+    if (d.returnValue !== "ok") return no(new Error("cancelled"));
+    try { ok(JSON.parse($("signed").value)); } catch (e) { no(new Error("that is not a signed event")); }
+  });
 }
+$("paste").onclick = () => $("manual").close("ok");
+$("nopaste").onclick = () => $("manual").close();
+
+$("signin").onclick = async () => {
+  $("loginmsg").textContent = "";
+  try { await api("/api/login", {event: await sign("/api/login")}); await load(); }
+  catch (e) { $("loginmsg").textContent = "Not signed in: " + e.message; }
+};
 
 async function rearm() {
   if (!confirm("Re-arming starts the spend apps again and acknowledges every payment so far. " +
                "Only do this after you found the cause. Your Nostr key signs it. Re-arm?")) return;
-  try {
-    const t = await template("/api/rearm");
-    const ev = window.nostr ? await window.nostr.signEvent(t)
-      : JSON.parse(prompt("No Nostr extension here. Sign this event with the owner's key, then paste the signed event:",
-                          JSON.stringify(t)) || "null");
-    $("msg").textContent = (await api("/api/rearm", {event: ev})).message;
-    await load();
-  } catch (e) { $("msg").textContent = "Not re-armed: " + e.message; }
+  try { $("msg").textContent = (await api("/api/rearm", {event: await sign("/api/rearm")})).message; await load(); }
+  catch (e) { $("msg").textContent = "Not re-armed: " + e.message; }
 }
 
-$("signin").onclick = async () => {
-  if (window.nostr) return login(async () => window.nostr.signEvent(await template("/api/login")));
-  try { $("tmpl").value = JSON.stringify(await template("/api/login")); $("manual").hidden = false; }
-  catch (e) { $("loginmsg").textContent = e.message; }
-};
-$("paste").onclick = () => login(async () => JSON.parse($("signed").value));
 $("logout").onclick = async () => { await api("/api/logout", {}).catch(() => {}); show(false); };
 $("refresh").onclick = load;
 $("wotbtn").onclick = () => act("wot");

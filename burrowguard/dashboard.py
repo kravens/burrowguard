@@ -48,11 +48,16 @@ def net_ok(cfg, addr):
         return False
 
 
-def host_ok(cfg, host):
+def _hostname(netloc):
+    """The host of `host:port` (brackets off an IPv6 address), or "" if it does not parse."""
     try:
-        name = urllib.parse.urlsplit("//" + host).hostname or ""
+        return urllib.parse.urlsplit("//" + netloc).hostname or ""
     except ValueError:
-        return False
+        return ""
+
+
+def host_ok(cfg, host):
+    name = _hostname(host)
     return name == "localhost" or name in cfg["dashboard"]["hosts"] or net_ok(cfg, name)
 
 
@@ -103,33 +108,24 @@ def state(cfg):
     }
 
 
-# ---------------------------------------------------------------- actions
-def _allow(cfg, tr, ip):
-    ok, why = firewall.allow(ip)
-    return f"{ip} unblocked and never blocked again." if ok else f"Not done: {why}."
-
-
-def _disallow(cfg, tr, ip):
-    firewall.disallow(ip)
-    return f"{ip} can be blocked again."
-
-
-def _releases(cfg, tr, _):
-    return f"Checked: {len(releases.check(cfg, tr=tr))} new release(s) sent to the owner chat."
-
-
-# Exactly as in the owner chat.
+# Exactly as in the owner chat. `rearm` is not among them: it has its own signed request.
 CHAT_VERBS = ("block", "unblock", "share", "contain", "wot", "join", "leave", "peer", "unpeer")
-ACTIONS = {"allow": _allow, "disallow": _disallow, "releases": _releases}
 
 
 def act(cfg, verb, args):
     """One owner action; returns a line for the page."""
     tr = Transport(cfg)
+    ip = args[0] if args else ""
     if verb in CHAT_VERBS:
         return chat.Owner(cfg, tr).verb(verb, args) or "Missing argument."
-    if verb in ACTIONS:
-        return ACTIONS[verb](cfg, tr, args[0] if args else "")
+    if verb == "allow":
+        ok, why = firewall.allow(ip)
+        return f"{ip} unblocked and never blocked again." if ok else f"Not done: {why}."
+    if verb == "disallow":
+        firewall.disallow(ip)
+        return f"{ip} can be blocked again."
+    if verb == "releases":
+        return f"Checked: {len(releases.check(cfg, tr=tr))} new release(s) sent to the owner chat."
     return "Unknown action."
 
 
@@ -166,6 +162,18 @@ def _login(cfg, event, host, remote, now):
     log(f"dashboard: login from {remote}")
     notify.owner(cfg, f"🖥️ Dashboard login from {remote}. Not you? Send `contain`, then check the node.")
     return 200, {"ok": True}, [("Set-Cookie", COOKIE.format(sid, SESSION_TTL))]
+
+
+def _rearm(cfg, event, host, remote, now):
+    """Re-arming undoes containment: a session cookie (12 h) is not enough, it takes a signature now."""
+    why = signature_error(cfg, event, host, "/api/rearm", now)
+    if why:
+        log(f"dashboard: rearm refused from {remote}: {why}")
+        return 401, {"error": why}, []
+    started = tripwire.rearm(cfg)
+    log(f"dashboard: rearm from {remote}")
+    notify.owner(cfg, "🖥️ Re-armed from the dashboard.")
+    return 200, {"message": f"Re-armed. Payments so far are acknowledged. Started: {', '.join(started) or 'none'}."}, []
 
 
 def _session(env):
@@ -210,16 +218,7 @@ def handle(cfg, env):
         SESSIONS.pop(sid, None)
         return 200, {"ok": True}, [("Set-Cookie", COOKIE.format("", 0))]
     if route == ("POST", "/api/rearm"):
-        # Re-arming undoes containment: a session cookie (12 h) is not enough, it takes a signature now.
-        why = signature_error(cfg, body.get("event"), host, "/api/rearm", now)
-        if why:
-            log(f"dashboard: rearm refused from {remote}: {why}")
-            return 401, {"error": why}, []
-        started = tripwire.rearm(cfg)
-        log(f"dashboard: rearm from {remote}")
-        notify.owner(cfg, "🖥️ Re-armed from the dashboard.")
-        return 200, {"message": "Re-armed. Payments so far are acknowledged. "
-                                f"Started: {', '.join(started) or 'none'}."}, []
+        return _rearm(cfg, body.get("event"), host, remote, now)
     if route == ("POST", "/api/act"):
         verb, args = body.get("verb"), body.get("args", [])
         if not isinstance(verb, str) or not isinstance(args, list) or not all(isinstance(x, str) for x in args):
@@ -231,7 +230,6 @@ def handle(cfg, env):
 
 
 def app(environ, start_response):
-
     global _cfg
     try:
         _cfg = _cfg or config.load()
@@ -257,11 +255,7 @@ def binds(cfg):
     and runs as root, so `0.0.0.0` or a public address must be a start-up error, not a habit."""
     out = cfg["dashboard"]["bind"]
     for b in out:
-        try:
-            host = urllib.parse.urlsplit("//" + b).hostname or ""
-        except ValueError:
-            host = ""
-        if not net_ok(cfg, host):
+        if not net_ok(cfg, _hostname(b)):
             raise ValueError(f"dashboard.bind {b!r}: not an address in network.trusted_nets")
     if not out:
         raise ValueError("dashboard.bind is empty")
