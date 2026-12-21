@@ -32,7 +32,11 @@ if [ "${1:-}" = "--uninstall" ]; then
 fi
 
 python3 -c 'import sys; assert sys.version_info >= (3, 11), "python3 >= 3.11 needed"'
-python3 -I -m unittest discover -s tests -q
+# Quiet unless they fail: the tests log made-up trips and alerts, which must not look real on a live node.
+if ! out=$(python3 -I -m unittest discover -s tests 2>&1); then
+  echo "$out"; echo "tests failed: nothing was changed"; exit 1
+fi
+echo "tests passed"
 
 install -d -m 755 "$LIB"
 rm -rf "$LIB/burrowguard"
@@ -87,12 +91,18 @@ id "$tuser" >/dev/null 2>&1 || useradd --system --home-dir /var/lib/burrowguard-
 systemctl daemon-reload
 systemctl enable --now burrowguard-tripwire.timer burrowguard-review.timer burrowguard-wot.timer \
   burrowguard-releases.timer
-# The dashboard is opt-in (docs/setup.md); an upgrade restarts it if it runs.
-systemctl try-restart burrowguard-dashboard.service
+# An upgrade: the long-running services that are up must run the new code. (The dashboard is opt-in.)
+systemctl try-restart burrowguard-chat.service burrowguard-dashboard.service
 if [ "$backend" = wn ]; then
   install -d -m 700 -o "$tuser" -g "$tuser" /var/lib/burrowguard-wn
-  systemctl enable --now burrowguard-wnd.service
+  if [ -x /usr/local/bin/wnd ]; then
+    systemctl enable --now burrowguard-wnd.service
+  else
+    echo "wnd is not installed: build it first (docs/setup.md), then: systemctl enable --now burrowguard-wnd.service"
+  fi
 fi
+echo "installed burrowguard $(python3 -I -c "import sys; sys.path.insert(0, '$LIB'); import burrowguard
+print(burrowguard.__version__)") ($(git rev-parse --short HEAD 2>/dev/null || echo "no git")). What changed: CHANGELOG.md"
 
 if python3 -I -c "import sys; sys.path.insert(0, '$LIB')
 from burrowguard.transport import Transport; from burrowguard import config
