@@ -148,6 +148,11 @@ def load(path=None):
     if "versions" in user:
         cfg["versions"] = {}
     _merge(cfg, user)
+    if not cfg["lnd"]["enabled"]:  # a node without lnd hears nothing about lnd, unless its owner lists it
+        if "repos" not in user.get("releases", {}):
+            del cfg["releases"]["repos"]["lnd"]
+        if "versions" not in user:
+            del cfg["versions"]["lnd"]
     t = cfg["transport"]
     if not t["socket"]:
         t["socket"] = os.path.join(t["home"], "dev", "wn-agent.sock" if t["backend"] == "wn-agent" else "wnd.sock")

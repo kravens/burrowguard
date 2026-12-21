@@ -219,6 +219,17 @@ class ConfigTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             config.load(p)
 
+    def test_no_lnd_defaults_without_lnd(self):
+        p = os.path.join(STATE, "c.toml")
+        with open(p, "w") as f:
+            f.write('[lnd]\nenabled = false\n')
+        c = config.load(p)
+        self.assertEqual((list(c["releases"]["repos"]), list(c["versions"])), (["bitcoind"], ["bitcoind"]))
+        with open(p, "w") as f:
+            f.write('[lnd]\nenabled = false\n[releases]\nrepos = { lnd = "lightningnetwork/lnd" }\n')
+        self.assertEqual(list(config.load(p)["releases"]["repos"]), ["lnd"])  # the owner's list stands
+        self.assertIn("lnd", config.DEFAULTS["releases"]["repos"])           # the defaults are not touched
+
     def test_missing_config_raises(self):
         with self.assertRaises(OSError):
             config.load("/nonexistent/x.toml")
