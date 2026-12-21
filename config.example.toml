@@ -48,6 +48,7 @@ inviters = []                      # npubs besides you that may add the sentry t
 enabled = true                     # hourly: new GitHub releases go to the owner chat
 # prereleases = false              # true: release candidates too
 # Replaces the default list. A name that is also in [versions] gets "You run ..." in the message.
+# Add `burrowguard = "kravens/burrowguard"` to hear about burrowguard's own releases.
 # repos = { lnd = "lightningnetwork/lnd", bitcoind = "bitcoin/bitcoin", lnbits = "lnbits/lnbits", btcpayserver = "btcpayserver/btcpayserver", thunderhub = "apotdevin/thunderhub", raspiblitz = "raspiblitz/raspiblitz" }
 
 [dashboard]

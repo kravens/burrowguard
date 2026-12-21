@@ -114,4 +114,5 @@ internet through, with only the Nostr signature left.
 
 ## Upgrading
 
-`git pull && sudo ./install.sh`. Config and state are kept.
+Read [CHANGELOG.md](../CHANGELOG.md) for what the new version changes (units, network traffic, config
+keys), then `git pull && sudo ./install.sh`. Config and state are kept.
