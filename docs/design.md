@@ -157,7 +157,11 @@ BIP-340 signature. Failed logins are capped at 10 a minute, and every login is t
 chat with the caller's address. A browser without a signer can paste an event signed elsewhere.
 Being on the tailnet is the first factor, the owner's key the second.
 
-The page runs the owner chat's fixed verbs (`block`, `unblock`, `share`, `contain`, `rearm`, `join`,
+Re-arming undoes containment, so the session is not enough for it: the page has the key sign a new
+challenge for `/api/rearm`, as the chat asks for a one-time code. A signature made for the login is
+refused there, and the other way round.
+
+The page runs the owner chat's fixed verbs (`block`, `unblock`, `share`, `contain`, `join`,
 `leave`, `wot`, `peer`, `unpeer`) and edits one list the chat does not have:
 
 - **Never blocked** (`allow.json`): an address the owner unblocked for good. It is treated like

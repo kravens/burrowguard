@@ -213,7 +213,7 @@ async function api(path, body) {
   const r = await fetch(path, body ? {method: "POST", headers: {"Content-Type": "application/json"},
                                       body: JSON.stringify(body)} : {});
   const j = await r.json().catch(() => ({error: "bad answer"}));
-  if (r.status === 401 && path !== "/api/login") show(false);
+  if (r.status === 401 && j.error === "sign in") show(false);
   if (!r.ok) throw new Error(j.error || r.statusText);
   return j;
 }
@@ -276,15 +276,29 @@ async function login(sign) {
   } catch (e) { $("loginmsg").textContent = "Not signed in: " + e.message; }
 }
 
-async function template() {
+// The event the owner's key signs for one POST to `path`: a one-time challenge, bound to this page.
+async function template(path) {
   const c = await api("/api/challenge");
   return {kind: c.kind, created_at: Math.floor(Date.now() / 1000), content: "",
-          tags: [["u", location.origin + "/api/login"], ["method", "POST"], ["challenge", c.challenge]]};
+          tags: [["u", location.origin + path], ["method", "POST"], ["challenge", c.challenge]]};
+}
+
+async function rearm() {
+  if (!confirm("Re-arming starts the spend apps again and acknowledges every payment so far. " +
+               "Only do this after you found the cause. Your Nostr key signs it. Re-arm?")) return;
+  try {
+    const t = await template("/api/rearm");
+    const ev = window.nostr ? await window.nostr.signEvent(t)
+      : JSON.parse(prompt("No Nostr extension here. Sign this event with the owner's key, then paste the signed event:",
+                          JSON.stringify(t)) || "null");
+    $("msg").textContent = (await api("/api/rearm", {event: ev})).message;
+    await load();
+  } catch (e) { $("msg").textContent = "Not re-armed: " + e.message; }
 }
 
 $("signin").onclick = async () => {
-  if (window.nostr) return login(async () => window.nostr.signEvent(await template()));
-  try { $("tmpl").value = JSON.stringify(await template()); $("manual").hidden = false; }
+  if (window.nostr) return login(async () => window.nostr.signEvent(await template("/api/login")));
+  try { $("tmpl").value = JSON.stringify(await template("/api/login")); $("manual").hidden = false; }
   catch (e) { $("loginmsg").textContent = e.message; }
 };
 $("paste").onclick = () => login(async () => JSON.parse($("signed").value));
@@ -293,8 +307,7 @@ $("refresh").onclick = load;
 $("wotbtn").onclick = () => act("wot");
 $("relcheck").onclick = () => act("releases");
 $("contain").onclick = () => confirm("Stop the spend apps and close the RPC ports now?") && act("contain");
-$("rearm").onclick = () => confirm("Re-arming starts the spend apps again and acknowledges every payment so far. " +
-                                   "Only do this after you found the cause. Re-arm?") && act("rearm");
+$("rearm").onclick = rearm;
 const form = (id, fn) => $(id).onsubmit = e => { e.preventDefault(); fn(new FormData(e.target)); e.target.reset(); };
 form("blockform", d => act("block", d.get("ip").trim(), d.get("hours") || "24"));
 form("peerform", d => act("peer", d.get("npub").trim()));

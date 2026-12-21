@@ -56,8 +56,9 @@ def host_ok(cfg, host):
     return name == "localhost" or name in cfg["dashboard"]["hosts"] or net_ok(cfg, name)
 
 
-def login_error(cfg, ev, host, now):
-    """Why this signed event opens no session, or None. The signature is checked last: it costs the most."""
+def signature_error(cfg, ev, host, path, now):
+    """Why this event is not the owner's fresh signature for `path` on this page, or None. A signature
+    for one path is worth nothing on another. The signature is checked last: it costs the most."""
     if not isinstance(ev, dict) or not isinstance(ev.get("tags"), list):
         return "not an event"
     tags = {t[0]: t[1] for t in ev["tags"] if isinstance(t, list) and len(t) == 2
@@ -67,7 +68,7 @@ def login_error(cfg, ev, host, now):
     if type(ev.get("created_at")) is not int or abs(now - ev["created_at"]) > CHALLENGE_TTL:
         return "the event's time is off: check this device's clock"
     u = urllib.parse.urlsplit(tags.get("u", ""))
-    if u.netloc != host or u.path != "/api/login" or tags.get("method") != "POST":
+    if u.netloc != host or u.path != path or tags.get("method") != "POST":
         return "signed for another page"
     if CHALLENGES.pop(tags.get("challenge"), 0) < now:  # one use, whatever the signature turns out to be
         return "challenge unknown or expired: try again"
@@ -103,12 +104,6 @@ def state(cfg):
 
 
 # ---------------------------------------------------------------- actions
-def _rearm(cfg, tr, _):  # the page asks first; the chat's code step is there for a mistyped message
-    started = tripwire.rearm(cfg)
-    notify.owner(cfg, "🖥️ Re-armed from the dashboard.", tr=tr)
-    return f"Re-armed. Payments so far are acknowledged. Started: {', '.join(started) or 'none'}."
-
-
 def _allow(cfg, tr, ip):
     ok, why = firewall.allow(ip)
     return f"{ip} unblocked and never blocked again." if ok else f"Not done: {why}."
@@ -125,7 +120,7 @@ def _releases(cfg, tr, _):
 
 # Exactly as in the owner chat.
 CHAT_VERBS = ("block", "unblock", "share", "contain", "wot", "join", "leave", "peer", "unpeer")
-ACTIONS = {"rearm": _rearm, "allow": _allow, "disallow": _disallow, "releases": _releases}
+ACTIONS = {"allow": _allow, "disallow": _disallow, "releases": _releases}
 
 
 def act(cfg, verb, args):
@@ -161,7 +156,7 @@ def _login(cfg, event, host, remote, now):
     FAILS[:] = [t for t in FAILS if t > now - 60]
     if len(FAILS) >= MAX_FAILS:
         return 429, {"error": "too many failed logins: wait a minute"}, []
-    why = login_error(cfg, event, host, now)
+    why = signature_error(cfg, event, host, "/api/login", now)
     if why:
         FAILS.append(now)
         log(f"dashboard: login refused from {remote}: {why}")
@@ -214,6 +209,17 @@ def handle(cfg, env):
     if route == ("POST", "/api/logout"):
         SESSIONS.pop(sid, None)
         return 200, {"ok": True}, [("Set-Cookie", COOKIE.format("", 0))]
+    if route == ("POST", "/api/rearm"):
+        # Re-arming undoes containment: a session cookie (12 h) is not enough, it takes a signature now.
+        why = signature_error(cfg, body.get("event"), host, "/api/rearm", now)
+        if why:
+            log(f"dashboard: rearm refused from {remote}: {why}")
+            return 401, {"error": why}, []
+        started = tripwire.rearm(cfg)
+        log(f"dashboard: rearm from {remote}")
+        notify.owner(cfg, "🖥️ Re-armed from the dashboard.")
+        return 200, {"message": "Re-armed. Payments so far are acknowledged. "
+                                f"Started: {', '.join(started) or 'none'}."}, []
     if route == ("POST", "/api/act"):
         verb, args = body.get("verb"), body.get("args", [])
         if not isinstance(verb, str) or not isinstance(args, list) or not all(isinstance(x, str) for x in args):

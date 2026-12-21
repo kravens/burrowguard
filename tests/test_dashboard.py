@@ -29,9 +29,9 @@ class DashboardTest(unittest.TestCase):
                "HTTP_ORIGIN": origin or f"http://{host}"}
         return dashboard.handle(self.c, env)
 
-    def signed(self, sk=OWNER_SK, host=HOST, challenge=None, **k):
+    def signed(self, sk=OWNER_SK, host=HOST, challenge=None, path="/api/login", **k):
         challenge = challenge or self.req("GET", "/api/challenge")[1]["challenge"]
-        tags = [["u", f"http://{host}/api/login"], ["method", "POST"], ["challenge", challenge]]
+        tags = [["u", f"http://{host}{path}"], ["method", "POST"], ["challenge", challenge]]
         return event(sk, k.pop("kind", dashboard.KIND), tags, created_at=k.pop("created_at", int(time.time())))
 
     def login(self, ev=None):
@@ -115,9 +115,24 @@ class DashboardTest(unittest.TestCase):
             act("leave", "0c" * 16)
             self.assertEqual(util.load("colonies.json", []), [])
             self.assertIn("Unknown", act("sh", "id")["message"])
-            with mock.patch.object(dashboard.tripwire, "rearm", return_value=["lnbits"]) as rearm:
-                self.assertIn("Started: lnbits", act("rearm")["message"])
-                rearm.assert_called_once()
+
+    def test_rearm_needs_a_fresh_signature(self):
+        cookie = self.login()
+        post = lambda body, c=cookie: self.req("POST", "/api/rearm", body, cookie=c)
+        with mock.patch.object(dashboard.tripwire, "rearm", return_value=["lnbits"]) as rearm:
+            self.assertEqual(post({"event": self.signed(path="/api/rearm")}, c="")[0], 401)   # no session
+            self.assertEqual(post({})[0], 401)                                                # the cookie alone
+            self.assertEqual(post({"event": self.signed()})[0], 401)                          # a login signature
+            self.assertEqual(post({"event": self.signed(sk=8, path="/api/rearm")})[0], 401)
+            self.assertIn("Unknown", self.req("POST", "/api/act", {"verb": "rearm"}, cookie=cookie)[1]["message"])
+            rearm.assert_not_called()
+            self.assertEqual(self.req("GET", "/api/state", cookie="bg=x")[0], 401)
+            ev = self.signed(path="/api/rearm")
+            code, body, _ = post({"event": ev})
+            self.assertEqual((code, body["message"][-16:]), (200, "Started: lnbits."))
+            self.assertEqual(post({"event": ev})[0], 401)                                     # once only
+            rearm.assert_called_once()
+            self.assertEqual(self.req("POST", "/api/login", {"event": self.signed(path="/api/rearm")})[0], 401)
 
     def test_bind_must_be_a_trusted_address(self):
         ok = ["127.0.0.1:8377", "100.100.1.5:8377", "[fd7a:115c:a1e0::1]:8377"]
