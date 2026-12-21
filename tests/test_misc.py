@@ -8,7 +8,7 @@ import unittest
 from unittest import mock
 
 from helpers import STATE, fresh_state, cfg
-from burrowguard import ai, config, review, util
+from burrowguard import ai, config, review, transport, util
 
 
 class TransportTest(unittest.TestCase):
@@ -24,6 +24,15 @@ class TransportTest(unittest.TestCase):
         self.assertEqual((ev["sender"], ev["text"], ev["self"]), (b, "status", False))
         self.assertIsNone(transport._wn_message(line.replace("MessageReceived", "InitialMessage"), a))
         self.assertIsNone(transport._wn_message(line.replace('"kind": 9', '"kind": 7'), a))
+
+    def test_owner_chat_is_remembered(self):
+        home = tempfile.mkdtemp(dir=STATE)
+        tr = transport.Transport({"transport": {**config.DEFAULTS["transport"], "home": home, "user": ""}})
+        with mock.patch.object(tr, "do_group_create", return_value="0A" * 16) as create:
+            self.assertEqual(tr.do_owner_chat("cd" * 32), "0A" * 16)
+        create.assert_called_once_with("burrowguard", ["cd" * 32], "sentry ↔ owner")
+        self.assertEqual(tr.do_ids()["owner_group"], "0a" * 16)
+        self.assertEqual(os.stat(os.path.join(home, "notify.json")).st_mode & 0o777, 0o600)
 
     def test_allowlist_verifies_result(self):
         from burrowguard import transport

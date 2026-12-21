@@ -114,7 +114,7 @@ else
 Installed. Next:
  1. Edit $CONF: owner_npub, description, thresholds, spend units.
  2. Give the sentry a White Noise account owned by '$tuser' (docs/setup.md), then:
-      sudo burrowguard owner-chat     (accept the invite in White Noise, put the id in the config)
+      sudo burrowguard owner-chat     (accept the invite in White Noise)
  3. sudo systemctl enable --now burrowguard-chat.service
  4. Publish your vouch list (kind 30000, d=burrowguard) with the sentry's npub: docs/colony.md
 EOF

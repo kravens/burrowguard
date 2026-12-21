@@ -168,6 +168,21 @@ class Transport:
         r = self._wn("--account", acct, "groups", "create", name, *members, "--description", description)
         return r.get("group_id") or r.get("group_id_hex")
 
+    def do_owner_chat(self, owner):
+        """Create the two-person owner chat and record its id in <home>/notify.json, where do_ids reads
+        it: the owner does not have to copy it into the config."""
+        g = self.do_group_create("burrowguard", [owner], "sentry ↔ owner")
+        path = os.path.join(self.t["home"], "notify.json")
+        try:
+            with open(path) as f:
+                d = json.load(f)
+        except (OSError, ValueError):
+            d = {}
+        with open(os.open(path + ".tmp", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f:
+            json.dump({**d, "group_id_hex": g}, f)
+        os.replace(path + ".tmp", path)
+        return g
+
     # wn-agent control socket
     def _req(self, req, timeout=40):
         req = {"marmot_agent_control": "marmot.agent-control.v2", "id": uuid.uuid4().hex, **req}
@@ -256,7 +271,7 @@ def _wn_message(line, acct):
 
 def main(op):
     """`burrowguard _transport <op>`: the user side of Transport.call (JSON in, JSON out)."""
-    if op not in ("ids", "send", "direct", "allowlist", "group_create", "events"):
+    if op not in ("ids", "send", "direct", "allowlist", "group_create", "owner_chat", "events"):
         sys.exit(f"unknown transport op {op}")
     req = json.loads(sys.stdin.read() or "{}")
     tr = Transport({"transport": req["t"]})

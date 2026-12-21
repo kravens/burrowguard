@@ -41,7 +41,8 @@ reuses that account, its owner chat and its latch.
 sudo burrowguard owner-chat
 ```
 
-Accept the invite in White Noise, put the printed id in `transport.owner_group`, then:
+Accept the invite in White Noise. The sentry remembers the chat's id (in `notify.json` in its own
+home; `transport.owner_group` in the config overrides it). Then:
 
 ```sh
 sudo systemctl enable --now burrowguard-chat.service

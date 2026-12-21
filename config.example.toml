@@ -11,7 +11,7 @@ private_terms = []                 # never in a whistle: your domains, hostnames
 backend = "wn-agent"               # "wn-agent" (MDK 0.19 agent connector) or "wn" (MDK 0.24+ wn/wnd)
 user = "burrowguard"               # owner of the White Noise home; root never holds its keys
 home = "/var/lib/burrowguard-wn"
-# owner_group = ""                 # set after `burrowguard owner-chat` (or read from <home>/notify.json)
+# owner_group = ""                 # `burrowguard owner-chat` records it in <home>/notify.json; set it only to override
 # colony_groups = []               # or `join <id>` from the owner chat
 
 [lnd]

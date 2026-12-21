@@ -44,10 +44,9 @@ def main(argv=None):
         ids = tr.ids()
         if ids["owner_group"]:
             sys.exit(f"owner chat already set ({ids['owner_group'][:12]}…); refusing to create a second one")
-        g = tr.call("group_create", name="burrowguard", members=[npub_hex(cfg["node"]["owner_npub"])],
-                    description="sentry ↔ owner", timeout=180)
-        print(f"owner chat created: {g}\nput it in /etc/burrowguard/config.toml as transport.owner_group, "
-              "then accept the invite in White Noise")
+        g = tr.call("owner_chat", owner=npub_hex(cfg["node"]["owner_npub"]), timeout=180)
+        print(f"owner chat created: {g}\naccept the invite in White Noise, then: "
+              "systemctl enable --now burrowguard-chat.service")
         return 0
     if cmd == "tripwire":
         from . import tripwire
