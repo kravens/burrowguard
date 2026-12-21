@@ -189,8 +189,10 @@ class Owner:
         lines.append(f"Last tripwire run {age}s ago" + (" (STALE)" if age > 300 else ""))
         ln = self.cfg["lnd"]
         if ln["enabled"]:
-            lines.append(f"Net LN outflow {st.get('last_net')}, balance drop {st.get('last_drop')} "
-                         f"(trip 1h {ln['trip_net_1h']:,} / 24h {ln['trip_net_24h']:,})")
+            lines.append(f"Net LN outflow {st.get('last_net')} (trips at {ln['trip_net_1h']:,} in 1h, "
+                         f"{ln['trip_net_24h']:,} in 24h)")
+            lines.append(f"Balance drop {st.get('last_drop')} (trips at {ln['trip_drop_1h']:,} in 1h, "
+                         f"{ln['trip_drop_24h']:,} in 24h)")
         states = {u: run(["systemctl", "is-active", u], check=False).strip()
                   for u in self.cfg["contain"]["spend_units"]}
         lines.append("Spend apps: " + ", ".join(f"{u} {s}" for u, s in states.items() if s != "inactive"
