@@ -385,7 +385,8 @@ def listeners():
 
 
 def exposed(cfg, socks):
-    """Sensitive ports bound to an address the internet could reach."""
+    """Sensitive ports bound to every interface or to a public address. Only the bind address is read,
+    not the firewall: a firewall may still keep the outside away."""
     bad = []
     for s in socks:
         addr, _, proc = s.partition(" ")
@@ -498,7 +499,8 @@ def _run_once(cfg, st):
     st["ports"] = socks
     bad = exposed(cfg, socks)
     if bad and bad != st.get("exposed"):
-        alerts.append("Sensitive ports reachable from outside: " + "; ".join(bad[:8]))
+        alerts.append("Sensitive ports not bound to loopback or a private address (only a firewall keeps "
+                      "the outside away): " + "; ".join(bad[:8]))
     st["exposed"] = bad
 
     findings = detect.Detector(cfg, st.setdefault("detect", {}), now).run(st.get("last_run", now - 120))
